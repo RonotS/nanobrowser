@@ -108,6 +108,9 @@ export function activityLine(row: ToolRow): ActivityLine {
   } else if (row.tool === 'command_center_read' || row.tool === 'command_center_action') {
     // The Command Center tool's own name, which the agent chose; shown as text.
     label = t(row.tool === 'command_center_read' ? 'act.ccRead' : 'act.ccAction', { name: String(args.tool ?? '') });
+  } else if (row.tool === 'go_to') {
+    // The page by its name; Command Center's map supplied the address.
+    label = t('act.goTo', { page: String(args.page ?? '') });
   } else if (row.tool === 'find') {
     label = t('act.find', { what: String(args.name ?? args.text ?? args.role ?? '') });
   } else {

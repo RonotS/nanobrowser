@@ -60,6 +60,11 @@ export interface CommandCenterTool {
 export interface CommandCenterKnowledge {
   brief: string;
   tools: CommandCenterTool[];
+  /**
+   * Every address the company's own apps answer, from Command Center's map, so the agent can refuse a made-up one.
+   * Absent from an older Command Center.
+   */
+  map?: { apps: Array<{ app: string; origin: string; routes: string[] }> };
   /** When Command Center wrote the brief. */
   at: string;
 }
@@ -384,12 +389,24 @@ async function readKnowledge(base: string, token: string): Promise<CommandCenter
   const response = await ccFetch(`${base}/api/ai-browser/knowledge`, { headers: { Authorization: `Bearer ${token}` } });
   if (response.status === 404) return undefined;
   if (!response.ok) throw new CommandCenterError(await oauthError(response), response.status);
-  const body = (await response.json()) as { brief?: string; tools?: WireTool[]; at?: string };
+  const body = (await response.json()) as {
+    brief?: string;
+    tools?: WireTool[];
+    at?: string;
+    map?: { apps?: unknown };
+  };
+  const apps = (Array.isArray(body.map?.apps) ? body.map.apps : []).flatMap(a => {
+    const app = a as { app?: unknown; origin?: unknown; routes?: unknown };
+    return typeof app?.app === 'string' && typeof app.origin === 'string' && Array.isArray(app.routes)
+      ? [{ app: app.app, origin: app.origin, routes: app.routes.filter((r): r is string => typeof r === 'string') }]
+      : [];
+  });
   return {
     brief: String(body.brief ?? ''),
     // Command Center marks which of its own tools change something (`remember`): those ask first in Ask mode, as
     // every Command Center action does.
     tools: usableTools(body.tools ?? []).map(t => ({ ...t, via: 'bash-ai' as const })),
+    ...(apps.length ? { map: { apps } } : {}),
     at: body.at ?? new Date().toISOString(),
   };
 }
@@ -539,12 +556,15 @@ export const commandCenterFetch: typeof fetch = (input, init) =>
     return ccFetch(input, { ...init, headers });
   });
 
-/** Runs one Command Center tool as the signed-in person. The answer is text for the model. */
+/**
+ * Runs one Command Center tool as the signed-in person. The answer is text for the model; `data` is what one of Bash
+ * AI's own tools adds for a program (find_page's hits, for go_to).
+ */
 export async function callCommandCenterTool(
   name: string,
   args: unknown,
   signal?: AbortSignal,
-): Promise<{ text: string; isError: boolean }> {
+): Promise<{ text: string; isError: boolean; data?: unknown }> {
   const connection = await freshConnection();
   // Bash AI's own tools (the SOPs, the person's tasks) run on its own route; the rest on the MCP endpoint.
   if (connection.knowledge?.tools.some(t => t.name === name)) {
@@ -557,8 +577,12 @@ export async function callCommandCenterTool(
       }),
     );
     if (!own.ok) return { text: `error: ${await oauthError(own)}`, isError: true };
-    const answer = (await own.json()) as { text?: string; isError?: boolean };
-    return { text: String(answer.text ?? ''), isError: !!answer.isError };
+    const answer = (await own.json()) as { text?: string; isError?: boolean; data?: unknown };
+    return {
+      text: String(answer.text ?? ''),
+      isError: !!answer.isError,
+      ...(answer.data !== undefined ? { data: answer.data } : {}),
+    };
   }
   const response = await withCommandCenterToken(token =>
     mcp(connection.url, token, 'tools/call', { name, arguments: args ?? {} }, signal),

@@ -453,3 +453,67 @@ describe('a page prompt dialog left open by a call', () => {
     expect(layer.calls.some(x => x.tool === 'handle_dialog')).toBe(false);
   });
 });
+
+describe("pages of the company's own apps", () => {
+  it('go_to opens the address the map gives, through the layer, and says what the page is', async () => {
+    const { c, loop, layer } = await setup(
+      [{ toolCalls: [call('go_to', { page: 'churn risk detector' }, 'g')] }, done()],
+      new FakeLayer(),
+      {
+        tools: [
+          ...toolsForRun({ disabled: ['hover'], vision: false }),
+          { name: 'go_to', source: 'agent', group: 'acting', description: 'Open a page', parameters: {} },
+        ],
+        findPage: async page => ({
+          url: 'https://cc.example/clients?tab=churn-risk',
+          text: `go_to · ${page} · opening Churn Risk Detector.`,
+        }),
+      },
+    );
+    await loop.run();
+    const navigate = layer.calls.find(x => x.tool === 'navigate');
+    expect(navigate?.args).toMatchObject({ url: 'https://cc.example/clients?tab=churn-risk', observe: 'diff' });
+    expect((await results(c.id)).g).toContain('opening Churn Risk Detector');
+  });
+
+  it('go_to opens nothing when the map is not sure which page was meant', async () => {
+    const { c, loop, layer } = await setup(
+      [{ toolCalls: [call('go_to', { page: 'clients' }, 'g')] }, done()],
+      new FakeLayer(),
+      {
+        tools: [
+          ...toolsForRun({ disabled: ['hover'], vision: false }),
+          { name: 'go_to', source: 'agent', group: 'acting', description: 'Open a page', parameters: {} },
+        ],
+        findPage: async () => ({ text: 'go_to · nothing was opened: more than one page could be meant.' }),
+      },
+    );
+    await loop.run();
+    expect(layer.calls.some(x => x.tool === 'navigate')).toBe(false);
+    expect((await results(c.id)).g).toContain('nothing was opened');
+  });
+
+  it('refuses an address that is not a page before anything loads, for navigate and for a new tab', async () => {
+    const { c, loop, layer } = await setup(
+      [
+        { toolCalls: [call('navigate', { url: 'https://cc.example/quality' }, 'n')] },
+        { toolCalls: [call('tabs', { action: 'open', url: 'https://cc.example/churn' }, 't')] },
+        { toolCalls: [call('navigate', { url: 'https://cc.example/quality-checks' }, 'k')] },
+        done(),
+      ],
+      new FakeLayer(),
+      {
+        strayAddress: async url =>
+          url.endsWith('/quality-checks') ? null : `refused (nothing was opened): no page at ${new URL(url).pathname}.`,
+      },
+    );
+    await loop.run();
+    const out = await results(c.id);
+    expect(out.n).toContain('no page at /quality');
+    expect(out.t).toContain('no page at /churn');
+    // Only the real page reached the layer.
+    expect(layer.calls.filter(x => x.tool === 'navigate' || x.tool === 'tabs').map(x => x.args.url)).toEqual([
+      'https://cc.example/quality-checks',
+    ]);
+  });
+});

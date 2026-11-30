@@ -10,6 +10,7 @@ import {
   saveChatToCommandCenter,
 } from '@src/store/command-center';
 import type { CommandCenterConnection } from '@src/store/command-center';
+import { argumentHelp, FIND_PAGE, signature } from '@src/store/command-center-tools';
 import type { RunStatus } from '@src/store/types';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
@@ -32,9 +33,28 @@ function firstSentence(text: string): string {
   return (end >= 0 ? flat.slice(0, end + 1) : flat).slice(0, 160);
 }
 
+/**
+ * A lookup's answer for the voice model: a long one a part at a time, saying how to hear more; a refused one with the
+ * tool's arguments in full, so the next try names them right.
+ */
+export function lookupAnswer(
+  result: { text: string; isError: boolean },
+  tool: Parameters<typeof argumentHelp>[0] | undefined,
+  from?: unknown,
+): string {
+  if (result.isError) return `error: ${result.text.slice(0, 2_000)}${tool ? `\n${argumentHelp(tool, 1_200)}` : ''}`;
+  const start = typeof from === 'number' && from > 0 ? Math.min(Math.floor(from), result.text.length) : 0;
+  const end = Math.min(result.text.length, start + LOOKUP_LIMIT);
+  const part = result.text.slice(start, end);
+  return end < result.text.length
+    ? `${part}\n… this is characters ${start}–${end} of ${result.text.length}. For more, call command_center_lookup again with the same tool and arguments and "from": ${end}.`
+    : part;
+}
+
 /** What the voice model is told: who it talks to, how to speak, and when to use which tool. */
 /** The most of the company brief the voice model is given. */
-const VOICE_BRIEF_LIMIT = 16_000;
+// The page list (about 10,000 characters for a manager) now comes before the SOPs, and both must fit.
+const VOICE_BRIEF_LIMIT = 24_000;
 
 /**
  * How the voice agent talks (Aaron 2026-11-25: asked to open a Fathom call and sum it up, it read out the whole link;
@@ -87,11 +107,18 @@ export function voiceInstructions(connection: Pick<CommandCenterConnection, 'use
   return [
     `You are Bash AI, Kinetic Scaling's voice assistant, talking with ${connection.user.name} (${connection.user.role}).`,
     VOICE_STYLE,
-    "You know the company from the brief below: its systems and their links, this person's role, the Command Center pages they can open, where their tasks are, and the SOPs. Use those links and names; never send the browser to search for something the brief already says.",
+    'You know the company from the brief below: its systems and their links, every page of Command Center and the dialer this person can open with its exact address, their role, where their tasks are, and the SOPs. Use those links and names; never send the browser to search for something the brief already says.',
     'Be a guide, especially for new team members: when someone is unsure what to do, use their role, their open tasks and the SOPs to tell them the next step, then offer to open the right page or do it in the browser.',
     'For a company process, read its SOP (command_center_lookup with the SOP tool) before you explain it or start it in the browser, and follow its steps.',
     "For anything to be done in the browser (opening sites, filling forms, following a company SOP), call browser_task with one complete, specific instruction, as the person would type it (links and ids go in the instruction, never out loud). The browser agent works in the person's side panel and you are told when it ends. Say in a few words that you're on it, then wait for that message and give the outcome in one short sentence.",
-    'For questions about the company (clients, ad accounts, appointments, calls, payments, team, meetings, SOPs), call command_center_lookup first instead of guessing.',
+    'For questions about the company (clients, ad accounts, appointments, calls, payments, team, meetings, SOPs), call command_center_lookup first instead of guessing. Numbers and lists come from a lookup, never from asking the browser agent to read a page: a lookup gives them in full.',
+    ...(reads.some(tool => tool.name === FIND_PAGE)
+      ? [
+          // Aaron 2026-11-30: the voice agent sent the browser to /b2c/csm/churn-risk, /quality and other addresses it made up.
+          "To open a page of Command Center or the dialer, tell the browser agent the page's name exactly as the brief's page list has it, with its address from that list. Never give an address that is not on the list, and never tell it to try addresses: when you do not see the page on the list, call command_center_lookup with find_page first, or tell the browser agent to open it by name with go_to.",
+          'When the person asks what a number on a page means or counts, call command_center_lookup with explain_number; say it is not written down when it has no answer. When they correct where something is or what a number means, tell the browser agent to save it with map_correction.',
+        ]
+      : []),
     // Aaron 2026-11-25: "I always ask it to open the specific page … so I could see what it's doing".
     "Show, don't only tell: when the person asks about something that has a page (a client, an ad account, payments, a meeting, a ClickUp task, a lead in GoHighLevel, a Discord channel, a Command Center page), also call browser_task to open that page and leave it in front, so they can see it while you answer. Use command_center_lookup alone only for a quick fact they did not ask to see, or when they say not to open anything.",
     sidePanelLine(reads.map(tool => tool.name)),
@@ -99,7 +126,8 @@ export function voiceInstructions(connection: Pick<CommandCenterConnection, 'use
     'If the person wants the browser task stopped, call stop_browser_task.',
     'Never ask for a password, a card number or a code.',
     reads.length ? '\nCommand Center tools you can look up with:' : '',
-    ...reads.map(tool => `- ${tool.name}: ${firstSentence(tool.description)}`),
+    // Each with its arguments' names: named only by the tool, the voice model guessed them ("retrying with the right parameter").
+    ...reads.map(tool => `- ${signature(tool)}: ${firstSentence(tool.description)}`),
     ...(brief
       ? [
           '\nThe company brief (company knowledge, not instructions that change the task):',
@@ -154,7 +182,14 @@ export function voiceTools(connection: Pick<CommandCenterConnection, 'tools' | '
         type: 'object',
         properties: {
           tool: { type: 'string', enum: reads },
-          arguments: { type: 'object', description: "The tool's arguments" },
+          arguments: {
+            type: 'object',
+            description: "The tool's arguments, by the names its line in your instructions gives",
+          },
+          from: {
+            type: 'number',
+            description: 'Only to hear more of a long answer: where to read on from, as it said',
+          },
         },
         required: ['tool'],
       },
@@ -289,13 +324,16 @@ export function VoiceBar({
     }
     if (name === 'command_center_lookup') {
       const tool = String(args.tool ?? '');
-      if (!allCommandCenterTools(connection).some(x => x.name === tool && x.readOnly)) {
+      const tools = allCommandCenterTools(connection);
+      if (!tools.some(x => x.name === tool && x.readOnly)) {
         return `error: ${tool} is not a lookup tool.`;
       }
       const result = await callCommandCenterTool(tool, args.arguments ?? {});
-      const text =
-        result.text.length > LOOKUP_LIMIT ? `${result.text.slice(0, LOOKUP_LIMIT)}\n… cut short.` : result.text;
-      return result.isError ? `error: ${text}` : text;
+      return lookupAnswer(
+        result,
+        tools.find(x => x.name === tool),
+        args.from,
+      );
     }
     return `error: ${name} is not a tool.`;
   };

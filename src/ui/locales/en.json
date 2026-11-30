@@ -521,6 +521,7 @@
   "card.cc.approve": "Approve",
   "card.cc.decline": "Decline",
   "act.ccRead": "Looked up {name} in Command Center",
+  "act.goTo": "Opened {page}",
   "act.ccAction": "Ran {name} in Command Center",
   "welcome.cc.intro": "Sign in with your Command Center login. Bash AI then knows the company's clients, numbers and SOPs, as your role allows, and uses the company's Claude, OpenAI and Grok accounts.",
   "panel.starter.clients": "Which clients need attention?",

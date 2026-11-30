@@ -19,6 +19,7 @@ import { Guards } from './guards';
 import { contextThreshold, elisionChunk, hardLimit, planElision } from './elision';
 import { runCompaction, runShorten } from './compaction';
 import { attachmentBytes, attachmentParts, readAttachment } from './attachments';
+import { CC_READ, CC_RESULT_PAGE, GO_TO } from './command-center';
 import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
 import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
@@ -26,6 +27,11 @@ import type { AgentTool, ToolKind } from './tools';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
 export const RESULT_CAP = 8_000;
+/**
+ * A Command Center answer: one page of it (CC_RESULT_PAGE) and its boundary lines. At 8,000 characters the client list
+ * and the churn list arrived cut, and the agent went to read them off the screen instead (Aaron, Nov 25–26).
+ */
+export const CC_RESULT_CAP = CC_RESULT_PAGE + 2_000;
 
 /** The run's stop when the context no longer fits (step 4 of context management). */
 export const CONTEXT_LIMIT =
@@ -83,6 +89,13 @@ export interface LoopOptions {
     call: ToolCallRequest,
     signal: AbortSignal,
   ) => Promise<{ text: string; isError: boolean; result?: unknown }>;
+  /**
+   * `go_to`: finds a page of the company's own apps by name. With `url`, the loop opens it and `text` says what the
+   * page is; without, `text` says why nothing was opened (several pages could be meant, or none).
+   */
+  findPage?: (page: string, signal: AbortSignal) => Promise<{ url?: string; text: string; isError?: boolean }>;
+  /** The refusal for an address on Command Center that is not one of its pages; null when the address is fine. */
+  strayAddress?: (url: string) => Promise<string | null>;
 }
 
 export interface LoopEnd {
@@ -520,6 +533,15 @@ export class AgentLoop {
       return { call, kind, isError: true, text: `error: ${call.toolName} is not available in this run.` };
     }
     const args = (call.input ?? {}) as Record<string, unknown>;
+    // An address the agent made up for Command Center ("/quality", "/churn") is refused before it loads "Signal lost".
+    if (
+      this.options.strayAddress &&
+      typeof args.url === 'string' &&
+      (call.toolName === 'navigate' || (call.toolName === 'tabs' && args.action === 'open'))
+    ) {
+      const stray = await this.options.strayAddress(args.url);
+      if (stray) return { call, kind, isError: true, text: stray };
+    }
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -550,7 +572,9 @@ export class AgentLoop {
       if (verdict.stop) this.#guardStop ??= { reason: verdict.stop, guard: verdict.guard ?? 'errors' };
     }
     const image = await this.#withThumb(this.#screenshotImage(outcome));
-    const text = cutText(outcome.text, RESULT_CAP, `… the result was cut at ${RESULT_CAP} characters.`);
+    // A Command Center answer comes in pages of its own (it says how to read on), so it is not cut again here.
+    const cap = outcome.call.toolName === CC_READ ? CC_RESULT_CAP : RESULT_CAP;
+    const text = cutText(outcome.text, cap, `… the result was cut at ${cap} characters.`);
     // A nudge is the extension's own line on the result that caused it, outside any boundary.
     return { ...outcome, ...(image ? { image } : {}), text: [text, ...notes].join('\n') };
   }
@@ -1098,6 +1122,21 @@ export class AgentLoop {
           signal,
         );
         outcome = { call, kind, text: result.text, isError: !result.ok, result };
+      }
+    } else if (call.toolName === GO_TO) {
+      // The page's address comes from Command Center's map; the layer navigates, so its policy and receipt apply.
+      const found = this.options.findPage
+        ? await this.options.findPage(String(args.page ?? ''), signal)
+        : { text: `error: ${GO_TO} is not available.`, isError: true };
+      if (!found.url) {
+        outcome = { call, kind, text: found.text, isError: !!found.isError };
+      } else {
+        const result = await this.options.layer.call(
+          'navigate',
+          { url: found.url, ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}), observe: 'diff' },
+          signal,
+        );
+        outcome = { call, kind, text: `${found.text}\n${result.text}`, isError: !result.ok, result };
       }
     } else if (call.toolName === 'read_attachment') {
       const r = await readAttachment(args, {

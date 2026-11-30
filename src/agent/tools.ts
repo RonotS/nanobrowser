@@ -3,7 +3,7 @@
 import { argsJsonSchema, isReadOnly, TOOL_SPECS } from '@src/browser-control';
 import type { ToolDefinition } from '@src/llm';
 import { READ_ATTACHMENT_TOOL } from './attachments';
-import { CC_ACTION, CC_READ } from './command-center';
+import { CC_ACTION, CC_READ, GO_TO } from './command-center';
 import { GENERATE_IMAGE, GENERATE_VIDEO } from './media';
 import { SAVE_FILE_TOOL } from './save-file';
 
@@ -140,6 +140,8 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   // Command Center: a read tool only reads; an action changes Command Center, not a page, like saving a file.
   if (tool === CC_READ) return 'read';
   if (tool === CC_ACTION) return 'state';
+  // Opens a page of the company's own apps: a navigation, like `navigate`.
+  if (tool === GO_TO) return 'mutate';
   // Generated media becomes a file of the conversation, like a saved file: it changes no page.
   if (tool === GENERATE_IMAGE || tool === GENERATE_VIDEO) return 'state';
   if (tool === 'tabs') return args.action === 'list' ? 'read' : 'mutate';
@@ -158,6 +160,7 @@ export const PAGE_ACTIONS = new Set([
   'hover',
   'scroll',
   'navigate',
+  GO_TO,
   'handle_dialog',
   'upload',
 ]);

@@ -521,6 +521,7 @@
   "card.cc.approve": "批准",
   "card.cc.decline": "拒绝",
   "act.ccRead": "在 Command Center 中查询了 {name}",
+  "act.goTo": "打开了 {page}",
   "act.ccAction": "在 Command Center 中运行了 {name}",
   "welcome.cc.intro": "用你的 Command Center 登录。之后 Bash AI 就能按你的角色权限了解公司的客户、数据和 SOP，并使用公司的 Claude、OpenAI 和 Grok 账户。",
   "panel.starter.clients": "哪些客户需要关注？",

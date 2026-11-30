@@ -8,11 +8,16 @@ import { agentSystemPrompt } from '@src/agent/prompt';
 import { toolsForRun } from '@src/agent/tools';
 import type { AgentTool } from '@src/agent/tools';
 import {
+  argumentHelp,
   CC_ACTION,
   CC_READ,
   commandCenterAgentTools,
   commandCenterPrompt,
+  FIND_PAGE,
   firstSentence,
+  GO_TO,
+  pageOfResult,
+  strayAddress,
 } from '@src/agent/command-center';
 import {
   allCommandCenterTools,
@@ -126,6 +131,8 @@ export class RunManager {
   readonly connections = new Set<PanelConnection>();
   /** Selections for a tab whose panel is not open yet, delivered when it subscribes. */
   #selections = new Map<number, Array<{ text: string; url: string; title: string }>>();
+  /** When Command Center's route list was last read again because an address was not on it. */
+  #routesReadAt = 0;
   /**
    * Queued messages of runs restored after a restart: they go back to the composer. The stored record keeps them too
    * until a panel has them, so a second restart before that does not lose them.
@@ -1179,18 +1186,83 @@ export class RunManager {
     try {
       const result = await callCommandCenterTool(name, args, signal);
       const label = `${call.toolName} · ${name}`;
-      if (result.isError)
-        return { text: `${label} · error\n${wrap(result.text, { site: 'Command Center' })}`, isError: true };
+      if (result.isError) {
+        // The tool's arguments in full, so the next call names them and their values right.
+        return {
+          text: `${label} · error\n${wrap(result.text, { site: 'Command Center' })}\n${argumentHelp(tool)}`,
+          isError: true,
+        };
+      }
       // A new memory goes into the brief, so the next message's prompt has it.
       if (name === 'remember' && tool.via === 'bash-ai') {
         void refreshKnowledge().catch(error =>
           console.warn('[command-center] brief not refreshed after remember', error),
         );
       }
-      return { text: `${label}\n${wrap(result.text, { site: 'Command Center' })}`, isError: false };
+      // A long answer comes a page at a time; each page says how to read on.
+      const from = typeof (input as { from?: unknown }).from === 'number' ? (input as { from: number }).from : 0;
+      const page = pageOfResult(result.text, from, call.toolName);
+      return { text: `${label}\n${wrap(page, { site: 'Command Center' })}`, isError: false };
     } catch (error) {
       return { text: `error: ${String((error as Error)?.message ?? error)}`, isError: true };
     }
+  }
+
+  /**
+   * `go_to`: asks Command Center's map (find_page) for the page. When the map is sure which page was named, its
+   * address goes back for the loop to open; otherwise nothing is opened and the answer lists what could be meant.
+   * The map's words reach the model as company data, like every Command Center answer.
+   */
+  async #findPage(
+    page: string,
+    signal: AbortSignal,
+    wrap: (text: string, source: { site: string }) => string,
+  ): Promise<{ url?: string; text: string; isError?: boolean }> {
+    const query = page.trim().slice(0, 200);
+    if (!query) return { text: `error: ${GO_TO} needs the page's name or what to see there.`, isError: true };
+    const label = `${GO_TO} · ${quote(query, 80)}`;
+    try {
+      const result = await callCommandCenterTool(FIND_PAGE, { query }, signal);
+      const guide = wrap(result.text, { site: 'Command Center' });
+      if (result.isError) return { text: `${label} · error\n${guide}`, isError: true };
+      const data = result.data as
+        | { sure?: boolean; pages?: Array<{ name?: string; url?: string; click?: string; record?: boolean }> }
+        | undefined;
+      const first = data?.pages?.[0];
+      if (!first?.url) return { text: `${label} · not on the map, nothing was opened\n${guide}`, isError: true };
+      if (!data?.sure) {
+        return {
+          text: `${label} · nothing was opened: more than one page could be meant. Call ${GO_TO} again with the name of the one you want.\n${guide}`,
+        };
+      }
+      // Only an address of the company's own apps is opened this way.
+      const apps = (await commandCenterStorage.get())?.knowledge?.map?.apps ?? [];
+      if (!apps.some(app => first.url === app.origin || first.url!.startsWith(`${app.origin}/`))) {
+        return { text: `${label} · error: the map gave an address outside the company's apps.`, isError: true };
+      }
+      const then = first.record
+        ? ' This is the list it is opened from: click the one you want.'
+        : first.click
+          ? ` Then click ${first.click}.`
+          : '';
+      return { url: first.url, text: `${label} · opening ${first.name ?? 'the page'}.${then}\n${guide}` };
+    } catch (error) {
+      return { text: `error: ${String((error as Error)?.message ?? error)}`, isError: true };
+    }
+  }
+
+  /**
+   * An address on Command Center that is not one of its pages is refused. The route list is as old as the last read of
+   * the brief, so before a refusal it is read again (at most every five minutes): a page added since must open.
+   */
+  async #strayAddress(url: string): Promise<string | null> {
+    const apps = async () => (await commandCenterStorage.get())?.knowledge?.map?.apps;
+    if (!strayAddress(url, await apps())) return null;
+    if (Date.now() - this.#routesReadAt > 5 * 60_000) {
+      this.#routesReadAt = Date.now();
+      await refreshKnowledge().catch(error => console.warn('[command-center] route list not refreshed', error));
+    }
+    return strayAddress(url, await apps());
   }
 
   /**
@@ -1633,6 +1705,8 @@ export class RunManager {
           turnCap: settings.turnCap,
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal, port.wrap),
+          findPage: (page, signal) => this.#findPage(page, signal, port.wrap),
+          strayAddress: url => this.#strayAddress(url),
           restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
           takeSteering: () => {
             const queue = this.#queues.get(conversationId)?.splice(0) ?? [];

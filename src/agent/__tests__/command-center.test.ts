@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  argumentHelp,
+  argumentLines,
   BRIEF_LIMIT,
   CC_ACTION,
   CC_READ,
+  CC_RESULT_PAGE,
   commandCenterAgentTools,
   commandCenterPrompt,
   companySection,
   firstSentence,
+  GO_TO,
+  isKnownRoute,
+  pageOfResult,
   signature,
+  strayAddress,
 } from '../command-center';
 import type { CommandCenterToolInfo } from '../command-center';
 import { agentSystemPrompt } from '../prompt';
@@ -116,5 +123,135 @@ describe('the company brief in the prompt', () => {
     expect(commandCenterPrompt(TOOLS)).not.toContain('About Kinetic Scaling');
     expect(commandCenterPrompt([], undefined, 'Systems: …')).toContain('About Kinetic Scaling');
     expect(companySection('x'.repeat(BRIEF_LIMIT + 50))).toContain('the brief was cut here');
+  });
+});
+
+const FIND_PAGE_TOOL: CommandCenterToolInfo = {
+  name: 'find_page',
+  description: 'Where something is in Command Center or the Kinetic Dialer. Returns the address.',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string', description: "The page's name, or what to see or do. In plain words." } },
+    required: ['query'],
+  },
+  readOnly: true,
+};
+
+const PERFORMANCE: CommandCenterToolInfo = {
+  name: 'get_client_performance',
+  description: "One client's performance panel.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      clientId: { type: 'string', description: 'ClientMaster id, from list_clients.' },
+      windows: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Side-by-side columns, 1–6 window keys. One of: LAST_7D, LAST_14D, LAST_30D.',
+      },
+    },
+    required: ['clientId'],
+  },
+  readOnly: true,
+};
+
+describe("the map of the company's apps", () => {
+  it('offers go_to only when Command Center has the map', () => {
+    expect(commandCenterAgentTools(TOOLS).map(t => t.name)).not.toContain(GO_TO);
+    const withMap = commandCenterAgentTools([...TOOLS, FIND_PAGE_TOOL]);
+    expect(withMap.map(t => t.name)).toEqual([CC_READ, GO_TO, CC_ACTION]);
+    // It opens a page, so it is ordered and verified as a navigation is.
+    expect(kindOf(GO_TO, { page: 'churn risk' })).toBe('mutate');
+  });
+
+  it('tells the agent to open company pages by name and to answer numbers from the tools', () => {
+    const prompt = commandCenterPrompt([...TOOLS, FIND_PAGE_TOOL]);
+    expect(prompt).toMatch(/call go_to with the page's name/);
+    expect(prompt).toMatch(/Never type a Command Center address from memory/);
+    expect(prompt).toMatch(/not by reading a table on a page/);
+    expect(prompt).toMatch(/explain_number/);
+    // Without the map, none of it is promised.
+    expect(commandCenterPrompt(TOOLS)).not.toMatch(/go_to|explain_number/);
+  });
+
+  it("matches an address to the app's routes, a bracket standing for any one part", () => {
+    const routes = ['/', '/clients', '/clients/[id]', '/quality-checks', '/quality-checks/client/[id]'];
+    expect(isKnownRoute('/', routes)).toBe(true);
+    expect(isKnownRoute('/clients/', routes)).toBe(true);
+    expect(isKnownRoute('/clients/cm123', routes)).toBe(true);
+    expect(isKnownRoute('/quality-checks/client/cm9', routes)).toBe(true);
+    expect(isKnownRoute('/quality', routes)).toBe(false);
+    expect(isKnownRoute('/clients/cm123/extra', routes)).toBe(false);
+  });
+
+  it('refuses a made-up Command Center address and nothing else', () => {
+    const apps = [
+      { app: 'command-center', origin: 'https://cc.example', routes: ['/', '/clients', '/quality-checks'] },
+      { app: 'dialer', origin: 'https://dialer.example', routes: ['/statistics'] },
+    ];
+    // The addresses the agent tried on Nov 26.
+    for (const path of ['/quality', '/churn', '/b2c/csm/churn-risk', '/churn-risk']) {
+      expect(strayAddress(`https://cc.example${path}`, apps)).toMatch(/has no page at .*go_to/);
+    }
+    expect(strayAddress('https://cc.example/clients?tab=churn-risk', apps)).toBeNull();
+    expect(strayAddress('https://cc.example/', apps)).toBeNull();
+    // Its API and files are not pages; other sites and the dialer are not checked.
+    expect(strayAddress('https://cc.example/api/health', apps)).toBeNull();
+    expect(strayAddress('https://cc.example/logo.png', apps)).toBeNull();
+    expect(strayAddress('https://dialer.example/not-a-page', apps)).toBeNull();
+    expect(strayAddress('https://example.com/quality', apps)).toBeNull();
+    // An older Command Center sends no route list: nothing is refused.
+    expect(strayAddress('https://cc.example/quality', undefined)).toBeNull();
+    expect(strayAddress('not a url', apps)).toBeNull();
+  });
+});
+
+describe("a tool's arguments", () => {
+  it('lists each argument with what it is for, under the tool', () => {
+    expect(argumentLines(PERFORMANCE)).toEqual([
+      '    clientId: ClientMaster id, from list_clients.',
+      '    windows: Side-by-side columns, 1–6 window keys.',
+    ]);
+    // An argument with no description adds no line.
+    expect(argumentLines(TOOLS[1])).toEqual([]);
+    const prompt = commandCenterPrompt([PERFORMANCE]);
+    expect(prompt).toContain('- get_client_performance(clientId: string, windows?: string[]):');
+    expect(prompt).toContain('    windows: Side-by-side columns, 1–6 window keys.');
+  });
+
+  it('gives the arguments in full after a refused call, with their allowed values', () => {
+    const help = argumentHelp(PERFORMANCE);
+    expect(help).toContain('The arguments of get_client_performance:');
+    expect(help).toContain('- clientId (required): string. ClientMaster id, from list_clients.');
+    expect(help).toContain('One of: LAST_7D, LAST_14D, LAST_30D.');
+    expect(argumentHelp({ ...PERFORMANCE, inputSchema: { type: 'object', properties: {} } })).toBe(
+      'get_client_performance takes no arguments.',
+    );
+  });
+});
+
+describe('a long Command Center answer', () => {
+  it('comes whole when it fits', () => {
+    expect(pageOfResult('short', 0, CC_READ)).toBe('short');
+  });
+
+  it('comes a page at a time, each saying how to read on, with nothing lost between pages', () => {
+    const text = Array.from({ length: 6_000 }, (_, i) => `row ${i}`).join('\n');
+    expect(text.length).toBeGreaterThan(CC_RESULT_PAGE * 2);
+    let from = 0;
+    let read = '';
+    for (let guard = 0; guard < 10; guard++) {
+      const page = pageOfResult(text, from, CC_READ);
+      const cut = page.lastIndexOf('\n… this is');
+      read += page.slice(0, cut);
+      const next = page.match(/"from": (\d+)\.$/);
+      if (!next) {
+        expect(page).toMatch(/this is the end/);
+        break;
+      }
+      expect(page).toContain(`call ${CC_READ} again with the same tool and arguments`);
+      from = Number(next[1]);
+    }
+    expect(read).toBe(text);
   });
 });
