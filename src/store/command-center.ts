@@ -881,7 +881,12 @@ export interface PanelVideoJob {
   voice: string;
   sizes: string[];
   status: 'queued' | 'rendering' | 'done' | 'failed';
-  files: Array<{ size: string; url: string }>;
+  /**
+   * `url` is the link the render machine sent (opened as is); `play` is what the player plays: for a Google Drive file,
+   * Command Center's signed link that streams it (Drive's own link is a page, not a video). An older Command Center
+   * sends no `play`, and the url plays.
+   */
+  files: Array<{ size: string; url: string; play?: string | null }>;
   error: string | null;
   review: 'none' | 'approved' | 'needs_changes';
   createdAt: string;

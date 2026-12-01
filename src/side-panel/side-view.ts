@@ -124,11 +124,16 @@ export function askedLabel(iso: string, now = new Date()): string {
   return d.toDateString() === now.toDateString() ? clock(iso) : dueLabel(iso, now);
 }
 
-/** The finished video's files the panel can play, one per size, in the order Command Center lists them. */
-export function playableFiles(job: PanelVideoJob): Array<{ size: string; url: string }> {
+/**
+ * The finished video's files, one per size, in the order Command Center lists them: `url` to open, and `play` for the
+ * player, or null when this file can't be played here. A Drive file plays through Command Center's signed link (Drive's
+ * own link is a page, not a video); without one (an older Command Center) the url plays.
+ */
+export function playableFiles(job: PanelVideoJob): Array<{ size: string; url: string; play: string | null }> {
   if (job.status !== 'done') return [];
   return job.files.flatMap(f => {
     const url = safeVideoUrl(f.url);
-    return url ? [{ size: f.size, url }] : [];
+    if (!url) return [];
+    return [{ size: f.size, url, play: f.play === undefined ? url : safeVideoUrl(f.play) }];
   });
 }
