@@ -26,9 +26,13 @@ import {
   commandCenterStorage,
   freshBrief,
   NO_EXTRAS,
+  readVideoOptions,
   refreshKnowledge,
+  requestAdVideo,
   saveChatToCommandCenter,
 } from '@src/store/command-center';
+import type { CommandCenterConnection, VideoOptions } from '@src/store/command-center';
+import { adVideoAgentTools, RENDER_AD_VIDEO, runRenderAdVideo } from '@src/agent/ad-video';
 import { historyTranscript } from '@src/agent/history';
 import { CLOSED_PANEL_GRACE_MS, inHistory, savedToCommandCenter, temporaryToDrop } from './temporary';
 import { commandCenterBaseUrl } from '@src/store/command-center-providers';
@@ -121,6 +125,11 @@ export class RunManager {
   #sessions = new Map<string, Session>();
   /** The mode of a conversation with a run, read by the page header each turn (the user may change it). */
   #modes = new Map<string, Conversation['mode']>();
+  /**
+   * render_ad_video's choices (styles, voices, sizes) as Command Center last said, per person (and person viewed as).
+   * Read again after five minutes, and after half a minute when the read failed.
+   */
+  #videoOptions = new Map<string, { at: number; ttl: number; value: VideoOptions | null }>();
   #records = new Map<string, RunRecord>();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
@@ -1071,6 +1080,7 @@ export class RunManager {
     if (call.toolName === GENERATE_IMAGE || call.toolName === GENERATE_VIDEO) {
       return this.#generateMedia(conversationId, call, signal);
     }
+    if (call.toolName === RENDER_AD_VIDEO) return this.#renderAdVideo(conversationId, call, signal, wrap);
     if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
     const args = (call.input ?? {}) as Record<string, unknown>;
     const check = checkSave(args);
@@ -1442,13 +1452,69 @@ export class RunManager {
     if (saved) await chrome.storage.local.set({ [key]: true });
   }
 
+  /**
+   * render_ad_video's choices for the signed-in person, or null when their role can't make ad videos (or Command Center
+   * could not say, then the tool is left out of this run). Never waits more than four seconds.
+   */
+  async #videoOptionsFor(connection: CommandCenterConnection): Promise<VideoOptions | null> {
+    const key = `${connection.url}|${connection.user.id}|${connection.viewer?.id ?? ''}`;
+    const kept = this.#videoOptions.get(key);
+    if (kept && Date.now() - kept.at < kept.ttl) return kept.value;
+    try {
+      const value = await readVideoOptions(AbortSignal.timeout(4_000));
+      this.#videoOptions.set(key, { at: Date.now(), ttl: 5 * 60_000, value });
+      return value;
+    } catch (error) {
+      console.warn('[videos] ad video options not read', error);
+      this.#videoOptions.set(key, { at: Date.now(), ttl: 30_000, value: null });
+      return null;
+    }
+  }
+
+  /**
+   * `render_ad_video`: a job for the company's render machine, through Command Center. It changes Command Center, not a
+   * page, so it asks first in Ask mode like a Command Center action, and runs in Auto mode. It answers with the job id
+   * at once; the video is never waited for, and the panel's Videos view shows it. Command Center's words (a client's
+   * name, a refusal) reach the model as company data.
+   */
+  async #renderAdVideo(
+    conversationId: string,
+    call: ToolCallRequest,
+    signal: AbortSignal,
+    wrap: (text: string, source: { site: string }) => string,
+  ): Promise<{ text: string; isError: boolean }> {
+    const connection = await commandCenterStorage.get();
+    if (!connection) return { text: 'error: the user is not signed in to Command Center.', isError: true };
+    return runRenderAdVideo(call.input, {
+      options: await this.#videoOptionsFor(connection),
+      mode: (this.#modes.get(conversationId) ?? 'ask') === 'ask' ? 'ask' : 'auto',
+      ask: async request =>
+        (await this.broker.open<'approve' | 'decline'>(
+          conversationId,
+          'cc-action',
+          {
+            tool: RENDER_AD_VIDEO,
+            what: "Send an ad video to the company's render machine.",
+            args: JSON.stringify(request, null, 2).slice(0, 1200),
+          },
+          signal,
+        )) === 'approve',
+      send: request => requestAdVideo(request, signal),
+      wrap: text => wrap(text, { site: 'Command Center' }),
+    });
+  }
+
   /** The Command Center tools and prompt section for a run: none when the user is not signed in. */
   async #commandCenterSetup(): Promise<{ agentTools: AgentTool[]; prompt: string }> {
     const connection = await commandCenterStorage.get();
     if (!connection) return { agentTools: [], prompt: '' };
     const tools = allCommandCenterTools(connection);
     return {
-      agentTools: [...commandCenterAgentTools(tools), ...mediaAgentTools(connection.extras?.media ?? NO_EXTRAS.media)],
+      agentTools: [
+        ...commandCenterAgentTools(tools),
+        ...mediaAgentTools(connection.extras?.media ?? NO_EXTRAS.media),
+        ...adVideoAgentTools(await this.#videoOptionsFor(connection)),
+      ],
       prompt: commandCenterPrompt(
         tools,
         { name: connection.user.name, role: connection.user.role },

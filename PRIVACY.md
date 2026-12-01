@@ -18,6 +18,7 @@ Bash AI signs in with your Command Center account and sends everything through C
 - **Chat history.** After each task, the conversation is saved in Command Center (Assistant → Bash AI chats), where you see your own and managers see everyone's. What is saved is what the panel showed: your messages, the answers, one short label per step, and file names. It never includes the text of pages, screenshots, or what was typed into a page. Command Center also adds saved chats to Bash AI's search, so you can find your earlier conversations.
 - **Memories.** A fact you ask Bash AI to remember is saved in Command Center, the same place as the in-app assistant's memories, and can be removed on the Memories page.
 - **Dictation and media.** Voice recordings for dictation, and requests to make an image or a video, go through Command Center to OpenAI or xAI. Recordings are not kept.
+- **Ad videos.** When you ask Bash AI for an ad video, a short request goes to Command Center: the client, the ClickUp task id or the ad's script, the caption style, the voice and the sizes. Command Center saves it and passes it to the company's render machine, which makes the video; nothing is rendered in your browser. The Videos view then reads the job's progress and the finished files' links from Command Center.
 - **The company brief.** Bash AI reads a brief written for you from Command Center (systems, your role and ClickUp list, SOPs, the team's rules and memories) and puts it in the model's instructions.
 
 ## The meeting notetaker

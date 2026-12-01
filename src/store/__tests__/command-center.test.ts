@@ -324,13 +324,17 @@ describe("Bash AI's own tools and the brief", () => {
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       urls.push(String(url));
       expect(new Headers(init.headers).get('Authorization')).toMatch(/^Bearer /);
-      if (String(url).endsWith('/api/ai-browser/panel')) return Response.json({ data: { views: ['tasks', 'lists'] } });
+      if (String(url).includes('/api/ai-browser/panel?known='))
+        return Response.json({ data: { views: ['tasks', 'lists'] } });
       return Response.json({ data: { view: 'tasks', tasks: [], source: 'clickup' } });
     });
     const { readPanel, readPanelViews } = await import('../command-center');
     expect(await readPanelViews()).toEqual(['tasks', 'lists']);
     expect(await readPanel('tasks')).toMatchObject({ tasks: [], source: 'clickup' });
-    expect(urls).toEqual([`${BASE}/api/ai-browser/panel`, `${BASE}/api/ai-browser/panel?view=tasks`]);
+    expect(urls).toEqual([
+      `${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos`,
+      `${BASE}/api/ai-browser/panel?view=tasks`,
+    ]);
   });
 
   it('keeps working with a Command Center that has no brief yet', async () => {
@@ -352,24 +356,32 @@ describe("Bash AI's own tools and the brief", () => {
 
 describe('a fresh brief when a conversation starts', () => {
   const knowledge = (at: string) => ({ brief: 'old brief', tools: [], at });
-  const briefFetch = (calls: string[], delayMs = 0) => async (url: string) => {
-    calls.push(String(url).replace(BASE, ''));
-    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
-    return Response.json({ brief: 'new brief with what was learned', tools: [], at: new Date().toISOString() });
-  };
+  const briefFetch =
+    (calls: string[], delayMs = 0) =>
+    async (url: string) => {
+      calls.push(String(url).replace(BASE, ''));
+      if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+      return Response.json({ brief: 'new brief with what was learned', tools: [], at: new Date().toISOString() });
+    };
 
   it('reads the brief again when the saved one is older than ten minutes', async () => {
-    const data = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 11 * 60_000).toISOString()) }) });
+    const data = stubChrome({
+      'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 11 * 60_000).toISOString()) }),
+    });
     const calls: string[] = [];
     vi.stubGlobal('fetch', briefFetch(calls));
     const { freshBrief } = await import('../command-center');
     await freshBrief();
     expect(calls).toEqual(['/api/ai-browser/knowledge']);
-    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('new brief with what was learned');
+    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe(
+      'new brief with what was learned',
+    );
   });
 
   it('asks nothing when the brief is recent, or when nobody is signed in', async () => {
-    stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 2 * 60_000).toISOString()) }) });
+    stubChrome({
+      'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 2 * 60_000).toISOString()) }),
+    });
     const calls: string[] = [];
     vi.stubGlobal('fetch', briefFetch(calls));
     const { freshBrief } = await import('../command-center');
@@ -380,7 +392,9 @@ describe('a fresh brief when a conversation starts', () => {
   });
 
   it('never holds a first message longer than its wait, and keeps the old brief when the read fails', async () => {
-    const data = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }) });
+    const data = stubChrome({
+      'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }),
+    });
     const calls: string[] = [];
     vi.stubGlobal('fetch', briefFetch(calls, 300));
     const { freshBrief } = await import('../command-center');
@@ -390,10 +404,14 @@ describe('a fresh brief when a conversation starts', () => {
     expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('old brief');
     // The slow read still lands, for the next message.
     await new Promise(resolve => setTimeout(resolve, 400));
-    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('new brief with what was learned');
+    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe(
+      'new brief with what was learned',
+    );
 
     vi.stubGlobal('fetch', async () => new Response('down', { status: 500 }));
-    const failing = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }) });
+    const failing = stubChrome({
+      'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }),
+    });
     await expect(freshBrief()).resolves.toBeUndefined();
     expect((failing['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('old brief');
   });
@@ -479,5 +497,106 @@ describe('view as (a developer sees Bash AI as another member)', () => {
     vi.stubGlobal('fetch', async () => Response.json({ error: 'Developers only.' }, { status: 403 }));
     const { listViewAsMembers } = await import('../command-center');
     expect(await listViewAsMembers()).toEqual({ allowed: false, members: [] });
+  });
+});
+
+describe('ad videos and the Videos view', () => {
+  const request = {
+    client: 'Lux Design Builds',
+    source: { script: 'Your kitchen, done in 10 days.' },
+    style: 'karaoke',
+    voice: 'Rachel',
+    sizes: ['9x16'],
+  };
+
+  it('names the views this build can show, and leaves out one it cannot', async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    let asked = '';
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked = String(url);
+      return Response.json({ data: { views: ['tasks', 'videos', 'something-new'] } });
+    });
+    const { readPanelViews } = await import('../command-center');
+    expect(await readPanelViews()).toEqual(['tasks', 'videos']);
+    expect(asked).toBe(`${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos`);
+  });
+
+  it("reads render_ad_video's choices from Command Center, and none for a role without ad videos", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        data: {
+          styles: ['pop', 7],
+          voices: [{ id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel' }, { id: 3 }],
+          sizes: ['9x16', '1x1'],
+          defaultSizes: ['9x16'],
+          quota: { limit: 10, used: 2 },
+          connected: true,
+        },
+      }),
+    );
+    const { readVideoOptions } = await import('../command-center');
+    expect(await readVideoOptions()).toEqual({
+      styles: ['pop'],
+      voices: [{ id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel' }],
+      sizes: ['9x16', '1x1'],
+      defaultSizes: ['9x16'],
+      quota: { limit: 10, used: 2 },
+      connected: true,
+    });
+    vi.stubGlobal('fetch', async () => Response.json({ error: "Sam's role can't make ad videos." }, { status: 403 }));
+    expect(await readVideoOptions()).toBeNull();
+  });
+
+  it('sends the request with the token in the header only, and answers with the job at once', async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    let sent: { url: string; init: RequestInit } | null = null;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      sent = { url: String(url), init };
+      return Response.json(
+        { data: { job_id: 'cjob1', status: 'queued', client: 'Lux Design Builds', voice: 'Rachel', sizes: ['9x16'] } },
+        { status: 202 },
+      );
+    });
+    const { requestAdVideo } = await import('../command-center');
+    expect(await requestAdVideo(request)).toEqual({
+      jobId: 'cjob1',
+      status: 'queued',
+      error: null,
+      client: 'Lux Design Builds',
+      style: 'karaoke',
+      voice: 'Rachel',
+      sizes: ['9x16'],
+    });
+    const { url, init } = sent!;
+    expect(url).toBe(`${BASE}/api/ai-browser/videos`);
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ks_oauth_at_old');
+    expect(JSON.parse(String(init.body))).toEqual(request);
+    expect(String(init.body)).not.toContain('ks_oauth');
+  });
+
+  it("throws Command Center's own words when it refuses", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ error: 'That is 10 videos in the last 24 hours, the daily limit of 10.' }, { status: 429 }),
+    );
+    const { requestAdVideo, CommandCenterError } = await import('../command-center');
+    const error = await requestAdVideo(request).catch(e => e);
+    expect(error).toBeInstanceOf(CommandCenterError);
+    expect(error.message).toBe('That is 10 videos in the last 24 hours, the daily limit of 10.');
+    expect(error.status).toBe(429);
+  });
+
+  it("sends a manager's review to the job's own address", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    let sent: { url: string; body: unknown } | null = null;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      sent = { url: String(url), body: JSON.parse(String(init.body)) };
+      return Response.json({ data: { job: { id: 'cjob1', review: 'approved' } } });
+    });
+    const { reviewVideo } = await import('../command-center');
+    expect(await reviewVideo('cjob1', 'approved')).toEqual({ id: 'cjob1', review: 'approved' });
+    expect(sent).toEqual({ url: `${BASE}/api/ai-browser/videos/cjob1/review`, body: { decision: 'approved' } });
   });
 });

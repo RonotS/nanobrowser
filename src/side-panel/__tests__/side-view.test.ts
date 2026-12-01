@@ -49,7 +49,14 @@ describe('the side views', () => {
 describe('what Ask hands the chat', () => {
   it("gives a task's status, due date, list and link", () => {
     const text = taskDetails(
-      task({ title: 'Team payments update', status: 'speak about later', due: '2026-11-16T17:00:00Z', overdue: true, list: 'Updates Needed', url: 'https://app.clickup.com/t/86akg7jpa' }),
+      task({
+        title: 'Team payments update',
+        status: 'speak about later',
+        due: '2026-11-16T17:00:00Z',
+        overdue: true,
+        list: 'Updates Needed',
+        url: 'https://app.clickup.com/t/86akg7jpa',
+      }),
     );
     expect(text).toBe(
       'ClickUp task: Team payments update\nStatus: speak about later\nDue: Nov 16 (overdue)\nList: Updates Needed\nLink: https://app.clickup.com/t/86akg7jpa',

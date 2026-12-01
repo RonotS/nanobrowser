@@ -1,6 +1,6 @@
 // The side views' pure parts (tested): sorting tasks into sections, the due label, filtering rows by words, what Ask
-// hands the chat, and Meeting prep's calls by day.
-import type { PanelPrepCall, PanelTask } from '@src/store/command-center';
+// hands the chat, Meeting prep's calls by day, and the ad videos' links and labels.
+import type { PanelPrepCall, PanelTask, PanelVideoJob } from '@src/store/command-center';
 
 export interface TaskSections {
   overdue: PanelTask[];
@@ -76,7 +76,9 @@ export function prepDetails(call: PanelPrepCall): string {
     call.owners.length > 0 && `With: ${call.owners.join(', ')}`,
     call.meetLink && `Meeting link: ${call.meetLink}`,
     `Client in Command Center: ${call.clientUrl}`,
-    call.builtAt ? `Brief built: ${new Date(call.builtAt).toLocaleString('en-US')}` : 'No brief built yet for this client.',
+    call.builtAt
+      ? `Brief built: ${new Date(call.builtAt).toLocaleString('en-US')}`
+      : 'No brief built yet for this client.',
     call.brief && `\n${call.brief}`,
   ]);
 }
@@ -90,4 +92,43 @@ export function prepSections(calls: PanelPrepCall[]): { today: PanelPrepCall[]; 
 /** The brief's bullets as Markdown list items (Command Center writes "• "). */
 export function briefMarkdown(brief: string): string {
   return brief.replace(/^• /gm, '- ');
+}
+
+/** How often the Videos view reads again while a video is still being made (and only while the view is open). */
+export const VIDEO_POLL_MS = 5_000;
+
+/** Whether any video is still queued or rendering. */
+export function hasUnfinished(jobs: PanelVideoJob[]): boolean {
+  return jobs.some(j => j.status === 'queued' || j.status === 'rendering');
+}
+
+/** A video link the panel may play or open: https only, with no user name or password in it. */
+export function safeVideoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "9:16" for Command Center's "9x16". */
+export function sizeLabel(size: string): string {
+  return /^\d+x\d+$/.test(size) ? size.replace('x', ':') : size;
+}
+
+/** When a video was asked for: the time when it was today, else the date. */
+export function askedLabel(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  return d.toDateString() === now.toDateString() ? clock(iso) : dueLabel(iso, now);
+}
+
+/** The finished video's files the panel can play, one per size, in the order Command Center lists them. */
+export function playableFiles(job: PanelVideoJob): Array<{ size: string; url: string }> {
+  if (job.status !== 'done') return [];
+  return job.files.flatMap(f => {
+    const url = safeVideoUrl(f.url);
+    return url ? [{ size: f.size, url }] : [];
+  });
 }

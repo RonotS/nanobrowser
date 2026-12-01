@@ -333,3 +333,11 @@ export const TrendDownIcon = (p: IconProps) => (
     <path d="M3 7l6 6 4-4 8 8M21 11v6h-6" />
   </Svg>
 );
+
+/** Ad videos: a film frame with a play mark. */
+export const FilmIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m10 9 5 3-5 3V9Z" />
+  </Svg>
+);

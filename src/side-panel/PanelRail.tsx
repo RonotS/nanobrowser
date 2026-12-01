@@ -5,7 +5,16 @@ import type { ReactNode } from 'react';
 import type { PanelView } from '@src/store/command-center';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
-import { CalendarIcon, ChatIcon, ListsIcon, PhoneIcon, ShieldIcon, TasksIcon, TrendDownIcon } from '@src/ui/icons';
+import {
+  CalendarIcon,
+  ChatIcon,
+  ListsIcon,
+  PhoneIcon,
+  ShieldIcon,
+  TasksIcon,
+  TrendDownIcon,
+  FilmIcon,
+} from '@src/ui/icons';
 
 /** 'meeting' is the panel's own view (Bash AI in a Google Meet), not one of Command Center's side views. */
 export type RailView = 'chat' | PanelView | 'meeting';
@@ -17,6 +26,7 @@ const ICONS: Record<RailView, ReactNode> = {
   lists: <ListsIcon size={17} />,
   quality: <ShieldIcon size={17} />,
   churn: <TrendDownIcon size={17} />,
+  videos: <FilmIcon size={17} />,
   meeting: <PhoneIcon size={17} />,
 };
 
@@ -26,6 +36,7 @@ export function PanelRail({
   onPick,
   live = false,
   notes = null,
+  fresh = [],
 }: {
   views: PanelView[];
   current: RailView;
@@ -37,6 +48,8 @@ export function PanelRail({
    * view (Aaron 2026-11-27: chatting doesn't stop the notes, so the panel should show they go on).
    */
   notes?: 'recording' | 'notes' | null;
+  /** Views with something new since the person last opened them (an ad video just asked for): an accent dot. */
+  fresh?: RailView[];
 }) {
   return (
     <nav
@@ -67,6 +80,11 @@ export function PanelRail({
               </span>
             ) : view === 'meeting' && live ? (
               <span aria-hidden className="absolute right-1 top-1 size-2 rounded-full bg-green-500" />
+            ) : fresh.includes(view) && !on ? (
+              <span aria-hidden data-fresh={view} className="absolute right-1 top-1 flex size-2">
+                <span className="absolute inline-flex size-full rounded-full bg-nb-accent opacity-75 motion-safe:animate-ping" />
+                <span className="relative inline-flex size-2 rounded-full bg-nb-accent" />
+              </span>
             ) : null}
           </button>
         );
