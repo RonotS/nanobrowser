@@ -49,6 +49,7 @@ import {
   commandCenterStorage,
   commandCenterUrl,
   readPanelViews,
+  RENDER_AD_VIDEO,
   setViewAs,
   signInToCommandCenter,
   viewAsNoticeStorage,
@@ -190,6 +191,12 @@ export function App() {
   // The side views (PanelRail): which ones Command Center opens to this person's role, and the one shown.
   const [railViews, setRailViews] = useState<PanelView[]>([]);
   const [view, setView] = useState<RailView>('chat');
+  /** An ad video was just asked for: a dot on the Videos icon until it is opened, and an open Videos view reads again. */
+  const [videosFresh, setVideosFresh] = useState(false);
+  const [videosTick, setVideosTick] = useState(0);
+  useEffect(() => {
+    if (view === 'videos' && videosFresh) setVideosFresh(false);
+  }, [view, videosFresh]);
   /** Bash AI is in a meeting this panel follows (the Meeting view's dot). */
   const [inMeeting, setInMeeting] = useState(false);
   useEffect(() => {
@@ -283,6 +290,15 @@ export function App() {
         created.onEvent(event => {
           // An export arrives as Markdown for this panel, and is saved as a file.
           if (event.type === 'export') downloadText(event.filename, event.markdown);
+          // render_ad_video went through (live, not a snapshot read back): point at the Videos view.
+          if (
+            event.type === 'tool_execution_end' &&
+            event.row.tool === RENDER_AD_VIDEO &&
+            event.row.status === 'done'
+          ) {
+            setVideosFresh(true);
+            setVideosTick(n => n + 1);
+          }
           dispatch(event);
         });
         created.subscribe();
@@ -656,7 +672,12 @@ export function App() {
           {view === 'meeting' ? (
             <MeetingView onAsk={askFromSide} />
           ) : view !== 'chat' ? (
-            <SideView key={`${view}:${railKey}`} view={view} onAsk={askFromSide} onTalk={talkFromSide} />
+            <SideView
+              key={`${view}:${railKey}:${view === 'videos' ? videosTick : ''}`}
+              view={view}
+              onAsk={askFromSide}
+              onTalk={talkFromSide}
+            />
           ) : null}
           <div className={view === 'chat' ? 'contents' : 'hidden'}>
             {confirmNewChat ? (
@@ -906,7 +927,14 @@ export function App() {
             />
           </div>
         </div>
-        <PanelRail views={railViews} current={view} onPick={setView} live={inMeeting} notes={notesLive} />
+        <PanelRail
+          views={railViews}
+          current={view}
+          onPick={setView}
+          live={inMeeting}
+          notes={notesLive}
+          fresh={videosFresh ? ['videos'] : []}
+        />
       </div>
     </div>
   );

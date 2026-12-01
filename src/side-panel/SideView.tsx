@@ -1,24 +1,31 @@
 // One side view of the panel (PanelRail): the person's ClickUp tasks, their client meeting prep, the ClickUp lists,
-// Quality Checks or churn risk, read from Command Center for their role (and for whoever a developer views as). A row
-// opens the real page in a new tab. Ask opens it in a tab that joins the open chat and hands the chat the item
-// (SideAsk); a meeting's Talk it through starts a voice prep call with its brief.
+// Quality Checks, churn risk or their ad videos, read from Command Center for their role (and for whoever a developer
+// views as). A row opens the real page in a new tab. Ask opens it in a tab that joins the open chat and hands the chat
+// the item (SideAsk); a meeting's Talk it through starts a voice prep call with its brief. The Videos view reads again
+// every few seconds while a video is still being made, only while it is open; a manager approves a finished one or
+// sends it back. Its text comes from Command Center and the render machine and is shown as text.
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { readPanel, refreshPrep } from '@src/store/command-center';
-import type { PanelData, PanelPrepCall, PanelTask, PanelView } from '@src/store/command-center';
+import { readPanel, refreshPrep, reviewVideo } from '@src/store/command-center';
+import type { PanelData, PanelPrepCall, PanelTask, PanelVideoJob, PanelView } from '@src/store/command-center';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { ChevronIcon, MicIcon, RestartIcon, SpinnerIcon } from '@src/ui/icons';
 import { Markdown } from './Markdown';
 import {
+  askedLabel,
   briefMarkdown,
   clock,
   dueLabel,
+  hasUnfinished,
   matching,
+  playableFiles,
   prepDetails,
   prepSections,
+  sizeLabel,
   taskDetails,
   taskSections,
+  VIDEO_POLL_MS,
 } from './side-view';
 import type { SideAsk } from './side-view';
 
@@ -65,9 +72,25 @@ export function SideView({
     void load();
   }, [load]);
 
+  // Ad videos: read again every few seconds while one is still queued or rendering. Only while this view is open (it
+  // unmounts when another is picked), and without the spinner; a failed read waits for the next one.
+  const working = view === 'videos' && !!data && hasUnfinished((data as PanelData['videos']).jobs);
+  useEffect(() => {
+    if (!working) return;
+    const timer = setTimeout(() => {
+      readPanel('videos')
+        .then(next => {
+          setData(next);
+          setAt(new Date().toISOString());
+        })
+        .catch(() => undefined);
+    }, VIDEO_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [working, data]);
+
   const allUrl =
-    view === 'quality' || view === 'churn'
-      ? (data as PanelData['quality'] | null)?.url
+    view === 'quality' || view === 'churn' || view === 'videos'
+      ? (data as PanelData['quality'] | PanelData['videos'] | null)?.url
       : view === 'lists'
         ? 'https://app.clickup.com/'
         : null;
@@ -130,6 +153,21 @@ export function SideView({
           <Lists data={data as PanelData['lists']} query={query} onAsk={onAsk} />
         ) : view === 'quality' ? (
           <Quality data={data as PanelData['quality']} query={query} onAsk={onAsk} />
+        ) : view === 'videos' ? (
+          <Videos
+            data={data as PanelData['videos']}
+            query={query}
+            onChanged={job =>
+              setData(prev =>
+                prev
+                  ? {
+                      ...(prev as PanelData['videos']),
+                      jobs: (prev as PanelData['videos']).jobs.map(j => (j.id === job.id ? job : j)),
+                    }
+                  : prev,
+              )
+            }
+          />
         ) : (
           <Churn data={data as PanelData['churn']} query={query} onAsk={onAsk} />
         )}
@@ -276,7 +314,9 @@ function Prep({
   const [openKey, setOpenKey] = useState<string | null>(null);
   if (!data.connected) return <p className="px-3 py-4 text-sm text-nb-muted">{t('side.prep.noCalendar')}</p>;
   const shown = matching(data.calls, query, c => [c.clientName, c.title, c.kind, c.headline, ...c.owners]);
-  const from = <p className="px-2 pt-1 text-[11px] text-nb-muted">{t('side.prep.from', { names: data.calendars.join(', ') })}</p>;
+  const from = (
+    <p className="px-2 pt-1 text-[11px] text-nb-muted">{t('side.prep.from', { names: data.calendars.join(', ') })}</p>
+  );
   if (!shown.length) {
     return query ? (
       <Empty filtered />
@@ -376,7 +416,9 @@ function PrepCall({
             <span className="mt-0.5 block truncate text-[11px] text-nb-muted">{call.owners.join(' + ')}</span>
           ) : null}
           {call.headline ? (
-            <span className={`mt-1 block text-xs text-nb-muted ${expanded ? '' : 'line-clamp-2'}`}>{call.headline}</span>
+            <span className={`mt-1 block text-xs text-nb-muted ${expanded ? '' : 'line-clamp-2'}`}>
+              {call.headline}
+            </span>
           ) : (
             <span className="mt-1 block text-xs text-nb-muted">{t('side.prep.noBrief')}</span>
           )}
@@ -581,5 +623,140 @@ function Churn({ data, query, onAsk }: { data: PanelData['churn']; query: string
         })}
       </ul>
     </>
+  );
+}
+
+const VIDEO_STATUS = {
+  queued: { tone: 'grey', label: 'side.videos.queued' },
+  rendering: { tone: 'blue', label: 'side.videos.rendering' },
+  done: { tone: 'green', label: 'side.videos.done' },
+  failed: { tone: 'red', label: 'side.videos.failed' },
+} as const satisfies Record<PanelVideoJob['status'], { tone: 'grey' | 'blue' | 'green' | 'red'; label: MessageKey }>;
+
+/** The Videos view's list (exported for its tests). */
+export function Videos({
+  data,
+  query,
+  onChanged,
+}: {
+  data: PanelData['videos'];
+  query: string;
+  onChanged: (job: PanelVideoJob) => void;
+}) {
+  const shown = matching(data.jobs, query, job => [
+    job.client,
+    job.by,
+    job.style,
+    job.voice,
+    job.source.ref,
+    job.status,
+  ]);
+  if (!shown.length) return <Empty filtered={data.jobs.length > 0} />;
+  return (
+    <ul className="flex flex-col gap-1">
+      {shown.map(job => (
+        <VideoJob key={job.id} job={job} canReview={data.canReview} onChanged={onChanged} />
+      ))}
+    </ul>
+  );
+}
+
+function VideoJob({
+  job,
+  canReview,
+  onChanged,
+}: {
+  job: PanelVideoJob;
+  canReview: boolean;
+  onChanged: (job: PanelVideoJob) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const files = playableFiles(job);
+  const status = VIDEO_STATUS[job.status] ?? VIDEO_STATUS.failed;
+  const decide = async (decision: 'approved' | 'needs_changes') => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      onChanged(await reviewVideo(job.id, decision));
+    } catch (e) {
+      setFailure((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const meta = [
+    job.style,
+    job.voice,
+    job.sizes.map(sizeLabel).join(' '),
+    askedLabel(job.createdAt),
+    job.mine ? null : job.by,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const button =
+    'rounded-md border border-nb-border/70 px-2 py-1 text-xs transition-colors hover:bg-nb-bg disabled:cursor-not-allowed disabled:opacity-50';
+  return (
+    <li className="rounded-xl p-2 hover:bg-nb-surface" data-video={job.id}>
+      <span className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-nb-fg">
+          {job.client ?? t('side.videos.noClient')}
+        </span>
+        <Badge tone={status.tone}>{t(status.label)}</Badge>
+      </span>
+      <span className="mt-0.5 block truncate text-[11px] text-nb-muted">{meta}</span>
+      {job.status === 'failed' && job.error ? (
+        <p className="mt-1 whitespace-pre-wrap break-words text-xs text-red-500">{job.error}</p>
+      ) : null}
+      {files.length ? (
+        <>
+          {/* The render machine burns the captions into the ad itself; there is no separate caption file to add. */}
+          {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+          <video src={files[0].url} controls preload="metadata" className="mt-2 max-h-80 w-full rounded-lg bg-black" />
+          <span className="mt-1 flex flex-wrap items-center gap-1">
+            {files.map(f => (
+              <button
+                key={f.size}
+                type="button"
+                onClick={() => open(f.url)}
+                data-video-file={f.size}
+                className="rounded-md px-2 py-1 text-[11px] text-nb-accent hover:bg-nb-bg">
+                {t('side.videos.file', { size: sizeLabel(f.size) })}
+              </button>
+            ))}
+            {job.review !== 'none' ? (
+              <Badge tone={job.review === 'approved' ? 'green' : 'amber'}>
+                {t(job.review === 'approved' ? 'side.videos.approved' : 'side.videos.needsChanges')}
+              </Badge>
+            ) : null}
+          </span>
+          {canReview ? (
+            <span className="mt-1 flex gap-1">
+              <button
+                type="button"
+                disabled={busy || job.review === 'approved'}
+                onClick={() => void decide('approved')}
+                data-video-approve
+                className={button}>
+                {t('side.videos.approve')}
+              </button>
+              <button
+                type="button"
+                disabled={busy || job.review === 'needs_changes'}
+                onClick={() => void decide('needs_changes')}
+                data-video-changes
+                className={button}>
+                {t('side.videos.needsChanges')}
+              </button>
+            </span>
+          ) : null}
+          {failure ? (
+            <p role="alert" className="mt-1 text-xs text-red-500">
+              {failure}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </li>
   );
 }

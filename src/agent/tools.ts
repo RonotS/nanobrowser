@@ -2,6 +2,7 @@
 // offered to vision models only, and page script, devtools and uploads from a path are not in the list at all.
 import { argsJsonSchema, isReadOnly, TOOL_SPECS } from '@src/browser-control';
 import type { ToolDefinition } from '@src/llm';
+import { RENDER_AD_VIDEO } from './ad-video';
 import { READ_ATTACHMENT_TOOL } from './attachments';
 import { CC_ACTION, CC_READ, GO_TO } from './command-center';
 import { GENERATE_IMAGE, GENERATE_VIDEO } from './media';
@@ -144,6 +145,8 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === GO_TO) return 'mutate';
   // Generated media becomes a file of the conversation, like a saved file: it changes no page.
   if (tool === GENERATE_IMAGE || tool === GENERATE_VIDEO) return 'state';
+  // An ad video is a job in Command Center (rendered elsewhere), like a Command Center action: no page changes.
+  if (tool === RENDER_AD_VIDEO) return 'state';
   if (tool === 'tabs') return args.action === 'list' ? 'read' : 'mutate';
   const spec = TOOL_SPECS.find(s => s.name === tool);
   if (!spec) return 'mutate';

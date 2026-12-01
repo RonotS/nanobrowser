@@ -783,9 +783,13 @@ export async function setViewAs(member: ViewAs | null): Promise<CommandCenterCon
 }
 
 /* Bash AI's side views (Command Center's /api/ai-browser/panel): tasks, meeting prep, ClickUp lists, Quality Checks,
-   churn risk. */
+   churn risk, ad videos. */
 
-export type PanelView = 'tasks' | 'prep' | 'lists' | 'quality' | 'churn';
+/** The side views this build can show. A view Command Center adds later is left off the rail until a build knows it. */
+export const PANEL_VIEWS = ['tasks', 'prep', 'lists', 'quality', 'churn', 'videos'] as const;
+export type PanelView = (typeof PANEL_VIEWS)[number];
+
+export const isPanelView = (v: unknown): v is PanelView => PANEL_VIEWS.includes(v as PanelView);
 
 /** One client call in Meeting prep (the CSM Space calendar), with the client's brief (Command Center's PanelPrepCall). */
 export interface PanelPrepCall {
@@ -863,6 +867,36 @@ export interface PanelData {
     }>;
     url: string;
   };
+  videos: PanelVideos;
+}
+
+/** One ad video Bash AI asked the render machine for (Command Center's VideoJobView). Its text is data, shown as text. */
+export interface PanelVideoJob {
+  id: string;
+  client: string | null;
+  by: string | null;
+  mine: boolean;
+  source: { kind: 'clickup'; ref: string; url: string } | { kind: 'script'; ref: string };
+  style: string;
+  voice: string;
+  sizes: string[];
+  status: 'queued' | 'rendering' | 'done' | 'failed';
+  files: Array<{ size: string; url: string }>;
+  error: string | null;
+  review: 'none' | 'approved' | 'needs_changes';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PanelVideos {
+  jobs: PanelVideoJob[];
+  /** A manager: sees everyone's videos and approves a finished one or sends it back. */
+  canReview: boolean;
+  voicesReady: boolean;
+  connected: boolean;
+  quota: { limit: number; used: number };
+  /** Command Center's Creative Lab page. */
+  url: string;
 }
 
 async function panelGet<T>(query: string): Promise<T> {
@@ -874,10 +908,15 @@ async function panelGet<T>(query: string): Promise<T> {
   return ((await response.json()) as { data: T }).data;
 }
 
-/** The side views this person's role opens. A Command Center without them (older) gives none. */
+/**
+ * The side views this person's role opens, of those this build can show. `known` tells Command Center which views this
+ * build has, so it never lists one an older build would draw as a blank icon. A Command Center without them (older)
+ * gives none.
+ */
 export async function readPanelViews(): Promise<PanelView[]> {
   try {
-    return (await panelGet<{ views: PanelView[] }>('')).views;
+    const { views } = await panelGet<{ views?: unknown }>(`?known=${PANEL_VIEWS.join(',')}`);
+    return Array.isArray(views) ? views.filter(isPanelView) : [];
   } catch (error) {
     if (error instanceof CommandCenterError && error.status === 404) return [];
     throw error;
@@ -977,4 +1016,115 @@ export async function finishRecordingUpload(fileId: string): Promise<{ url: stri
   );
   if (!response.ok) throw new CommandCenterError(await oauthError(response), response.status);
   return ((await response.json()) as { data: { url: string; name: string } }).data;
+}
+
+/* Ad videos (Command Center's /api/ai-browser/videos; Creative Lab): Bash AI's render_ad_video sends a small request,
+   Command Center relays it to the render machine, and the Videos side view shows the progress and the files. Nothing is
+   rendered in the browser. */
+
+/** The agent tool's name; here so the side panel, which may not import the agent, can tell its rows apart. */
+export const RENDER_AD_VIDEO = 'render_ad_video';
+
+/** What render_ad_video may ask for, as Command Center says: nothing of it is written into the extension. */
+export interface VideoOptions {
+  styles: string[];
+  voices: Array<{ id: string; name: string }>;
+  sizes: string[];
+  defaultSizes: string[];
+  quota: { limit: number; used: number };
+  connected: boolean;
+}
+
+/** The choices for this person, or null when their role can't make ad videos (or Command Center has no videos). */
+export async function readVideoOptions(signal?: AbortSignal): Promise<VideoOptions | null> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos/options`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    }),
+  );
+  if (response.status === 403 || response.status === 404) return null;
+  if (!response.ok) throw new CommandCenterError(await oauthError(response), response.status);
+  const data = ((await response.json()) as { data?: Partial<VideoOptions> }).data;
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const voices = Array.isArray(data?.voices)
+    ? data.voices.filter(
+        (v): v is { id: string; name: string } => !!v && typeof v.id === 'string' && typeof v.name === 'string',
+      )
+    : [];
+  return {
+    styles: strings(data?.styles),
+    voices,
+    sizes: strings(data?.sizes),
+    defaultSizes: strings(data?.defaultSizes),
+    quota: { limit: Number(data?.quota?.limit) || 0, used: Number(data?.quota?.used) || 0 },
+    connected: data?.connected === true,
+  };
+}
+
+/** What render_ad_video sends: ids and allowlisted words, and the ad's own script. */
+export interface AdVideoRequest {
+  client: string;
+  source: { clickup_task_id: string } | { script: string };
+  style: string;
+  voice: string;
+  sizes: string[];
+}
+
+export interface AdVideoQueued {
+  jobId: string;
+  status: 'queued' | 'failed';
+  error: string | null;
+  client: string;
+  style: string;
+  voice: string;
+  sizes: string[];
+}
+
+/**
+ * Asks Command Center for an ad video. Answers at once (the job is queued, or failed when the render machine did not
+ * take it); the video is never waited for. Throws Command Center's own words when it refuses.
+ */
+export async function requestAdVideo(input: AdVideoRequest, signal?: AbortSignal): Promise<AdVideoQueued> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal,
+    }),
+  );
+  const body = (await response.json().catch(() => null)) as {
+    data?: { job_id?: string; status?: string; error?: string; client?: string; voice?: string; sizes?: string[] };
+    error?: string;
+  } | null;
+  const data = body?.data;
+  if (!data?.job_id) {
+    throw new CommandCenterError(body?.error ?? `Command Center answered ${response.status}.`, response.status);
+  }
+  return {
+    jobId: data.job_id,
+    status: data.status === 'failed' ? 'failed' : 'queued',
+    error: typeof data.error === 'string' ? data.error : null,
+    client: data.client ?? input.client,
+    style: input.style,
+    voice: data.voice ?? input.voice,
+    sizes: Array.isArray(data.sizes) ? data.sizes : input.sizes,
+  };
+}
+
+/** A manager's answer on a finished video; answers the job as the Videos view shows it. */
+export async function reviewVideo(jobId: string, decision: 'approved' | 'needs_changes'): Promise<PanelVideoJob> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos/${encodeURIComponent(jobId)}/review`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    }),
+  );
+  if (!response.ok) throw new CommandCenterError(await oauthError(response), response.status);
+  return ((await response.json()) as { data: { job: PanelVideoJob } }).data.job;
 }
