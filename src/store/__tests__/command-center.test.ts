@@ -536,6 +536,7 @@ describe('ad videos and the Videos view', () => {
       }),
     );
     const { readVideoOptions } = await import('../command-center');
+    // A Command Center that sends no script limits yet: the length is checked there only; the cap is the usual 10.
     expect(await readVideoOptions()).toEqual({
       styles: ['pop'],
       voices: [{ id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel' }],
@@ -543,9 +544,101 @@ describe('ad videos and the Videos view', () => {
       defaultSizes: ['9x16'],
       quota: { limit: 10, used: 2 },
       connected: true,
+      script: null,
+      maxBatchJobs: 10,
+      typicalMinutes: null,
     });
     vi.stubGlobal('fetch', async () => Response.json({ error: "Sam's role can't make ad videos." }, { status: 403 }));
     expect(await readVideoOptions()).toBeNull();
+  });
+
+  it("takes the script limits, the batch cap and the typical time from Command Center, and drops ones that don't fit", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    const answer = (extra: Record<string, unknown>) =>
+      vi.stubGlobal('fetch', async () =>
+        Response.json({ data: { styles: ['pop'], voices: [], sizes: ['9x16'], defaultSizes: ['9x16'], ...extra } }),
+      );
+    const { readVideoOptions } = await import('../command-center');
+    answer({
+      script: { minWords: 45, maxWords: 160, minSeconds: 15, maxSeconds: 60 },
+      maxBatchJobs: 6,
+      typicalMinutes: 4,
+    });
+    expect(await readVideoOptions()).toMatchObject({
+      script: { minWords: 45, maxWords: 160, minSeconds: 15, maxSeconds: 60 },
+      maxBatchJobs: 6,
+      typicalMinutes: 4,
+    });
+    answer({
+      script: { minWords: 200, maxWords: 100, minSeconds: 15, maxSeconds: 60 },
+      maxBatchJobs: -1,
+      typicalMinutes: 'soon',
+    });
+    expect(await readVideoOptions()).toMatchObject({ script: null, maxBatchJobs: 10, typicalMinutes: null });
+  });
+
+  it("reads a client's guide, or the newest clients, with the token in the header only", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    const asked: string[] = [];
+    const guide = {
+      client: { id: 'c1', name: 'The Shower Guys' },
+      scripts: [
+        {
+          taskId: '17tu7rphxxf',
+          title: 'Price objection owner video',
+          url: 'https://app.clickup.com/t/17tu7rphxxf',
+          status: 'due for review',
+          approvedBy: 'AJ',
+          approvedOn: 'Nov 27',
+          script: 'I know, a brand-new shower…',
+          words: 98,
+          seconds: 36,
+          bracketNotes: [],
+        },
+        { taskId: 4 },
+      ],
+      scriptsNotApproved: 1,
+      rules: [{ label: 'Service & Material Rules', text: '❌ Tile. Never show it in the ads.' }, { label: 1 }],
+      styles: [{ name: 'pop', description: 'Bright words.' }],
+      voices: [{ id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel' }],
+      design: { kind: 'neutral', note: 'No client design.' },
+      problems: [],
+      extra: 'ignored',
+    };
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      asked.push(String(url));
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ks_oauth_at_old');
+      return String(url).includes('recent=')
+        ? Response.json({ data: { recent: [{ id: 'c9', name: 'SIR Home Improvement', signedUp: '2026-11-09' }, {}] } })
+        : Response.json({ data: { guide } });
+    });
+    const { readAdVideoGuide } = await import('../command-center');
+    const read = await readAdVideoGuide({ client: 'Shower Guys & Co' });
+    expect(asked[0]).toBe(`${BASE}/api/ai-browser/videos/guide?client=Shower+Guys+%26+Co`);
+    expect('guide' in read && read.guide.scripts.map(s => s.taskId)).toEqual(['17tu7rphxxf']);
+    expect('guide' in read && read.guide.rules).toEqual([
+      { label: 'Service & Material Rules', text: '❌ Tile. Never show it in the ads.' },
+    ]);
+    expect('guide' in read && Object.keys(read.guide)).not.toContain('extra');
+    expect(await readAdVideoGuide({ recent: 3 })).toEqual({
+      recent: [{ id: 'c9', name: 'SIR Home Improvement', signedUp: '2026-11-09' }],
+    });
+    expect(asked[1]).toBe(`${BASE}/api/ai-browser/videos/guide?recent=3`);
+  });
+
+  it("throws Command Center's own words when the guide is refused", async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    vi.stubGlobal('fetch', async () =>
+      Response.json(
+        { error: 'No client is called "Nobody". Use the client\'s name as Command Center has it, or its id.' },
+        { status: 404 },
+      ),
+    );
+    const { readAdVideoGuide, CommandCenterError } = await import('../command-center');
+    const error = await readAdVideoGuide({ client: 'Nobody' }).catch(e => e);
+    expect(error).toBeInstanceOf(CommandCenterError);
+    expect(error.message).toMatch(/^No client is called "Nobody"/);
+    expect(error.status).toBe(404);
   });
 
   it('sends the request with the token in the header only, and answers with the job at once', async () => {

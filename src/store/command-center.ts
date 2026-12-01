@@ -1025,6 +1025,17 @@ export async function finishRecordingUpload(fileId: string): Promise<{ url: stri
 /** The agent tool's name; here so the side panel, which may not import the agent, can tell its rows apart. */
 export const RENDER_AD_VIDEO = 'render_ad_video';
 
+/** The tool that reads what to know before asking for an ad video. */
+export const AD_VIDEO_GUIDE = 'ad_video_guide';
+
+/** How long an ad's voiceover may be, as Command Center says (about 45 to 160 words, 15 to 60 seconds). */
+export interface ScriptLimits {
+  minWords: number;
+  maxWords: number;
+  minSeconds: number;
+  maxSeconds: number;
+}
+
 /** What render_ad_video may ask for, as Command Center says: nothing of it is written into the extension. */
 export interface VideoOptions {
   styles: string[];
@@ -1033,6 +1044,26 @@ export interface VideoOptions {
   defaultSizes: string[];
   quota: { limit: number; used: number };
   connected: boolean;
+  /** Null from a Command Center that does not send them yet: the script is then checked there only. */
+  script: ScriptLimits | null;
+  /** The most ad videos one request may send. */
+  maxBatchJobs: number;
+  /** How long a video typically takes, in minutes; null before any finished. */
+  typicalMinutes: number | null;
+}
+
+/** When Command Center does not say: the cap it has always had. */
+export const DEFAULT_MAX_BATCH_JOBS = 10;
+
+const positive = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+
+function scriptLimitsOf(v: unknown): ScriptLimits | null {
+  const r = (v ?? {}) as Record<string, unknown>;
+  const [minWords, maxWords, minSeconds, maxSeconds] = [r.minWords, r.maxWords, r.minSeconds, r.maxSeconds].map(
+    positive,
+  );
+  if (!minWords || !maxWords || !minSeconds || !maxSeconds || minWords > maxWords) return null;
+  return { minWords, maxWords, minSeconds, maxSeconds };
 }
 
 /** The choices for this person, or null when their role can't make ad videos (or Command Center has no videos). */
@@ -1060,7 +1091,125 @@ export async function readVideoOptions(signal?: AbortSignal): Promise<VideoOptio
     defaultSizes: strings(data?.defaultSizes),
     quota: { limit: Number(data?.quota?.limit) || 0, used: Number(data?.quota?.used) || 0 },
     connected: data?.connected === true,
+    script: scriptLimitsOf(data?.script),
+    maxBatchJobs: Math.floor(positive(data?.maxBatchJobs) ?? DEFAULT_MAX_BATCH_JOBS),
+    typicalMinutes: positive(data?.typicalMinutes),
   };
+}
+
+/** A client's approved script, from its Creative Production brief in ClickUp. */
+export interface GuideScript {
+  taskId: string;
+  title: string;
+  url: string;
+  status: string;
+  approvedBy: string;
+  approvedOn: string | null;
+  script: string;
+  words: number;
+  seconds: number;
+  /** Notes in square brackets inside the script, which the voice would read aloud. */
+  bracketNotes: string[];
+}
+
+/** What to know before asking for an ad video for one client (Command Center's /api/ai-browser/videos/guide). */
+export interface AdVideoGuide {
+  client: { id: string; name: string };
+  scripts: GuideScript[];
+  scriptsNotApproved: number;
+  rules: Array<{ label: string; text: string }>;
+  styles: Array<{ name: string; description: string }>;
+  voices: Array<{ id: string; name: string }>;
+  design: { kind: string; note: string };
+  /** Sources Command Center could not read, in plain words. */
+  problems: string[];
+}
+
+export interface RecentClient {
+  id: string;
+  name: string;
+  /** YYYY-MM-DD. */
+  signedUp: string;
+}
+
+const text = (v: unknown, max = 4000) => (typeof v === 'string' ? v.slice(0, max) : '');
+const list = (v: unknown): Record<string, unknown>[] =>
+  Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : [];
+
+/** Command Center's guide answer, kept to the fields and sizes it should have. */
+export function guideOf(raw: unknown): AdVideoGuide | null {
+  const g = (raw ?? {}) as Record<string, unknown>;
+  const client = (g.client ?? {}) as Record<string, unknown>;
+  if (typeof client.id !== 'string' || typeof client.name !== 'string') return null;
+  return {
+    client: { id: client.id, name: text(client.name, 120) },
+    scripts: list(g.scripts)
+      .filter(s => typeof s.taskId === 'string' && typeof s.script === 'string')
+      .map(s => ({
+        taskId: text(s.taskId, 40),
+        title: text(s.title, 200),
+        url: text(s.url, 300),
+        status: text(s.status, 40),
+        approvedBy: text(s.approvedBy, 60),
+        approvedOn: typeof s.approvedOn === 'string' ? s.approvedOn.slice(0, 20) : null,
+        script: text(s.script),
+        words: Number(s.words) || 0,
+        seconds: Number(s.seconds) || 0,
+        bracketNotes: Array.isArray(s.bracketNotes)
+          ? s.bracketNotes.filter(n => typeof n === 'string').map(n => n.slice(0, 160))
+          : [],
+      })),
+    scriptsNotApproved: Number(g.scriptsNotApproved) || 0,
+    rules: list(g.rules)
+      .filter(r => typeof r.label === 'string' && typeof r.text === 'string')
+      .map(r => ({ label: text(r.label, 80), text: text(r.text, 1500) })),
+    styles: list(g.styles)
+      .filter(s => typeof s.name === 'string')
+      .map(s => ({ name: text(s.name, 40), description: text(s.description, 200) })),
+    voices: list(g.voices)
+      .filter(v => typeof v.id === 'string' && typeof v.name === 'string')
+      .map(v => ({ id: text(v.id, 40), name: text(v.name, 40) })),
+    design: {
+      kind: text(((g.design ?? {}) as Record<string, unknown>).kind, 20) || 'neutral',
+      note: text(((g.design ?? {}) as Record<string, unknown>).note, 300),
+    },
+    problems: Array.isArray(g.problems) ? g.problems.filter(p => typeof p === 'string').map(p => p.slice(0, 300)) : [],
+  };
+}
+
+/**
+ * Reads Command Center's ad video guide: one client's ({ client }), or the newest clients ({ recent }). Throws Command
+ * Center's own words when it refuses (an unknown or unclear client, a role without ad videos).
+ */
+export async function readAdVideoGuide(
+  query: { client: string } | { recent: number },
+  signal?: AbortSignal,
+): Promise<{ guide: AdVideoGuide } | { recent: RecentClient[] }> {
+  const connection = await freshConnection();
+  const params = new URLSearchParams('client' in query ? { client: query.client } : { recent: String(query.recent) });
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos/guide?${params}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    }),
+  );
+  const body = (await response.json().catch(() => null)) as {
+    data?: { guide?: unknown; recent?: unknown };
+    error?: string;
+  } | null;
+  if (!response.ok || !body?.data) {
+    throw new CommandCenterError(body?.error ?? `Command Center answered ${response.status}.`, response.status);
+  }
+  if ('recent' in query) {
+    return {
+      recent: list(body.data.recent)
+        .filter(c => typeof c.id === 'string' && typeof c.name === 'string')
+        .map(c => ({ id: text(c.id, 40), name: text(c.name, 120), signedUp: text(c.signedUp, 10) })),
+    };
+  }
+  const guide = guideOf(body.data.guide);
+  if (!guide) throw new CommandCenterError('Command Center sent a guide that could not be read.', 502);
+  return { guide };
 }
 
 /** What render_ad_video sends: ids and allowlisted words, and the ad's own script. */
