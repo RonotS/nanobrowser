@@ -51,11 +51,14 @@ export function SideView({
   view,
   onAsk,
   onTalk,
+  onRevise,
 }: {
   view: PanelView;
   onAsk: Ask;
   /** Starts a voice prep call about this client call. */
   onTalk: (call: PanelPrepCall) => void;
+  /** Opens a chat about changing this ad video (a new one, or the one already opened for the same video). */
+  onRevise?: (job: PanelVideoJob) => void;
 }) {
   const [data, setData] = useState<PanelData[PanelView] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +170,7 @@ export function SideView({
           <Videos
             data={data as PanelData['videos']}
             query={query}
+            onRevise={onRevise}
             onChanged={job =>
               setData(prev =>
                 prev
@@ -649,10 +653,13 @@ export function Videos({
   data,
   query,
   onChanged,
+  onRevise,
 }: {
   data: PanelData['videos'];
   query: string;
   onChanged: (job: PanelVideoJob) => void;
+  /** "Request changes" opens a chat about the video; without it, the quick form is the only way. */
+  onRevise?: (job: PanelVideoJob) => void;
 }) {
   // What's new and Unreviewed start open, client folders closed.
   const [folds, setFolds] = useState<Record<string, boolean>>({ new: true, unreviewed: true });
@@ -671,7 +678,13 @@ export function Videos({
   const list = (jobs: PanelVideoJob[], place: string) => (
     <ul className="flex flex-col gap-1">
       {jobs.map(job => (
-        <VideoJob key={`${place}:${job.rootId ?? job.id}`} job={job} canReview={data.canReview} onChanged={onChanged} />
+        <VideoJob
+          key={`${place}:${job.rootId ?? job.id}`}
+          job={job}
+          canReview={data.canReview}
+          onChanged={onChanged}
+          onRevise={onRevise}
+        />
       ))}
     </ul>
   );
@@ -942,10 +955,12 @@ function VideoJob({
   job,
   canReview,
   onChanged,
+  onRevise,
 }: {
   job: PanelVideoJob;
   canReview: boolean;
   onChanged: (job: PanelVideoJob) => void;
+  onRevise?: (job: PanelVideoJob) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [revising, setRevising] = useState(false);
@@ -1038,9 +1053,17 @@ function VideoJob({
           ) : null}
           {showRevise ? (
             revisions ? (
-              <button type="button" onClick={() => setRevising(true)} data-video-request-changes className={button}>
-                {t('side.videos.requestChanges')}
-              </button>
+              <>
+                {/* A chat about the change (2026-12-01); the quick form stays for a simple switch. */}
+                {onRevise ? (
+                  <button type="button" onClick={() => onRevise(job)} data-video-request-changes className={button}>
+                    {t('side.videos.requestChanges')}
+                  </button>
+                ) : null}
+                <button type="button" onClick={() => setRevising(true)} data-video-quick-change className={button}>
+                  {t(onRevise ? 'side.videos.quickChange' : 'side.videos.requestChanges')}
+                </button>
+              </>
             ) : (
               <button
                 type="button"

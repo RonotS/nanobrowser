@@ -6,6 +6,9 @@ import {
   askedLabel,
   hasUnfinished,
   playableFiles,
+  revisionDetails,
+  revisionSeed,
+  revisionTopic,
   safeVideoUrl,
   sameVideo,
   sizeLabel,
@@ -202,14 +205,16 @@ describe('sections, folders and revisions', () => {
   });
 
   it('offers Request changes to whoever may revise, and the old Needs changes label to an older Command Center', () => {
+    // Rendered without a chat to open (onRevise): the quick form is how changes are asked for.
     const revisable = render(data([job({ canRevise: true, review: 'none', unreviewed: true })], true));
-    expect(revisable).toContain('data-video-request-changes');
+    expect(revisable).toContain('data-video-quick-change');
     expect(revisable).not.toContain('data-video-changes');
     const notMine = render(data([job({ canRevise: false, mine: false })], false));
+    expect(notMine).not.toContain('data-video-quick-change');
     expect(notMine).not.toContain('data-video-request-changes');
     const older = render(data([job({ canRevise: undefined, review: 'none' })], true));
     expect(older).toContain('data-video-changes');
-    expect(older).not.toContain('data-video-request-changes');
+    expect(older).not.toContain('data-video-quick-change');
   });
 
   it('shows the version and a Revisions button on a revised video', () => {
@@ -248,5 +253,103 @@ describe('sections, folders and revisions', () => {
   it('matches a revised video to the one it replaces by the first version', () => {
     expect(sameVideo(job({ id: 'j2', rootId: 'j1' }), job({ id: 'j1', rootId: 'j1' }))).toBe(true);
     expect(sameVideo(job({ id: 'j2', rootId: 'j1' }), job({ id: 'j9' }))).toBe(false);
+  });
+});
+
+describe('the revision chat', () => {
+  const versions = [
+    {
+      id: 'v1',
+      version: 1,
+      status: 'done' as const,
+      review: 'needs_changes' as const,
+      note: null,
+      changes: null,
+      by: 'Johana',
+      createdAt: '2026-12-01T15:00:00.000Z',
+      files: [],
+      error: null,
+    },
+    {
+      id: 'v2',
+      version: 2,
+      status: 'done' as const,
+      review: 'none' as const,
+      note: 'Captions are too small',
+      changes: { style: { from: 'pop', to: 'karaoke' } },
+      by: 'Bashir',
+      createdAt: '2026-12-01T15:30:00.000Z',
+      files: [],
+      error: null,
+    },
+  ];
+  const revised = job({
+    id: 'v2',
+    rootId: 'v1',
+    version: 2,
+    versions,
+    review: 'none',
+    source: { kind: 'clickup', ref: '17tu7rphxxf', url: 'https://app.clickup.com/t/17tu7rphxxf' },
+    files: [
+      {
+        size: '9x16',
+        url: 'https://drive.google.com/file/d/abc/preview',
+        play: 'https://cc.example/api/video-file/v2/9x16?exp=1&sig=ab',
+      },
+    ],
+    style: 'karaoke',
+  });
+
+  it('starts from the video: client, version, source, style, voice, sizes, review, link, every version and the job id', () => {
+    expect(revisionDetails(revised).split('\n')).toEqual([
+      'Ad video: Lux Design Builds · version 2 · done · not reviewed',
+      'Source: ClickUp task 17tu7rphxxf (https://app.clickup.com/t/17tu7rphxxf)',
+      'Style karaoke · voice Rachel · sizes 9:16, 1:1',
+      'Watch it: 9:16: https://cc.example/api/video-file/v2/9x16?exp=1&sig=ab',
+      'Job id of the latest version: v2',
+      'Versions:',
+      '- v1 · first version · done · needs changes',
+      '- v2 · asked by Bashir · done · not reviewed · note: "Captions are too small" · Style pop → karaoke',
+    ]);
+    expect(revisionSeed(revised)).toMatch(/^I want changes on this ad video\.\n\nAd video: Lux Design Builds/);
+  });
+
+  it('says why a failed video failed, and that there is nothing to watch', () => {
+    const text = revisionDetails(job({ status: 'failed', files: [], error: 'the voiced script runs 8s' }));
+    expect(text).toContain('Watch it: no playable file yet');
+    expect(text).toContain('Why it failed: the voiced script runs 8s');
+    expect(text).toContain('Source: script "Your kitchen, done in 10 days."');
+  });
+
+  it("opens the chat for the video, named by client and version, found again by the first version's id", () => {
+    expect(revisionTopic(revised)).toEqual({
+      kind: 'video-revision',
+      jobId: 'v2',
+      rootId: 'v1',
+      client: 'Lux Design Builds',
+      version: 2,
+    });
+    expect(revisionTopic(job({ rootId: undefined, version: undefined, client: null }))).toEqual({
+      kind: 'video-revision',
+      jobId: 'j1',
+      rootId: 'j1',
+      version: 1,
+    });
+  });
+
+  it('offers Request changes (the chat) and Quick change (the form) when the panel can open a chat', () => {
+    const withChat = renderToStaticMarkup(
+      <Videos
+        data={data([job({ canRevise: true })], true)}
+        query=""
+        onChanged={() => undefined}
+        onRevise={() => undefined}
+      />,
+    );
+    expect(withChat).toContain('data-video-request-changes');
+    expect(withChat).toContain('data-video-quick-change');
+    expect(withChat).toContain('>Quick change<');
+    // Without a chat to open, the form is the only way, under its old name.
+    expect(render(data([job({ canRevise: true })], true))).toMatch(/data-video-quick-change[^>]*>Request changes</);
   });
 });

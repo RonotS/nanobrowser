@@ -11,13 +11,16 @@ import {
   pathOrCommandIn,
   recentText,
   RENDER_AD_VIDEO,
+  REVISE_AD_VIDEO,
+  reviseAdVideoRequest,
   runAdVideoGuide,
+  runReviseAdVideo,
   runRenderAdVideo,
   scriptProblem,
 } from '../ad-video';
-import type { AdVideoGuidePorts, RenderAdVideoPorts } from '../ad-video';
+import type { AdVideoGuidePorts, RenderAdVideoPorts, ReviseAdVideoPorts } from '../ad-video';
 import { kindOf } from '../tools';
-import type { AdVideoGuide, AdVideoQueued, VideoOptions } from '@src/store/command-center';
+import type { AdVideoGuide, AdVideoQueued, PanelVideoJob, VideoOptions } from '@src/store/command-center';
 
 // What Command Center's /api/ai-browser/videos/options answers: the tool's choices come from here, never from the code.
 const OPTIONS: VideoOptions = {
@@ -50,7 +53,7 @@ describe('render_ad_video', () => {
   it("is offered only when Command Center gives the person choices, and its choices are Command Center's", () => {
     expect(adVideoAgentTools(null)).toEqual([]);
     expect(adVideoAgentTools({ ...OPTIONS, styles: [] })).toEqual([]);
-    expect(adVideoAgentTools(OPTIONS).map(t => t.name)).toEqual([AD_VIDEO_GUIDE, RENDER_AD_VIDEO]);
+    expect(adVideoAgentTools(OPTIONS).map(t => t.name)).toEqual([AD_VIDEO_GUIDE, RENDER_AD_VIDEO, REVISE_AD_VIDEO]);
     const props = (
       render().parameters as { properties: Record<string, { enum?: string[]; items?: { enum: string[] } }> }
     ).properties;
@@ -433,6 +436,116 @@ describe('running render_ad_video', () => {
     expect(results[2].text).toContain('(3 of at most 3 in this request)');
     expect(results[3].text).toMatch(
       /^render_ad_video · not sent: one request sends at most 3 ad videos, and 3 were sent\./,
+    );
+  });
+});
+
+describe('revise_ad_video', () => {
+  it('is offered only with render_ad_video, and changes Command Center like it', () => {
+    expect(adVideoAgentTools(null)).toEqual([]);
+    expect(adVideoAgentTools({ ...OPTIONS, styles: [] })).toEqual([]);
+    expect(adVideoAgentTools(OPTIONS).map(t => t.name)).toContain(REVISE_AD_VIDEO);
+    expect(kindOf(REVISE_AD_VIDEO, {})).toBe('state');
+    const tool = adVideoAgentTools(OPTIONS).find(t => t.name === REVISE_AD_VIDEO)!;
+    expect(tool.description).toMatch(/Never put a script you wrote in the note/);
+    const params = tool.parameters as { properties: Record<string, { enum?: string[] }>; required: string[] };
+    expect(params.properties.style.enum).toEqual(['bebas', 'pop', 'karaoke']);
+    expect(params.properties.voice.enum).toEqual(['Rachel', 'Adam']);
+    expect(params.required).toEqual(['job_id', 'note']);
+  });
+
+  it("takes the latest version's id, a note, and only Command Center's choices", () => {
+    expect(
+      reviseAdVideoRequest(
+        { job_id: 'cjob2', note: ' Captions are too small ', style: 'karaoke', voice: 'Rachel' },
+        OPTIONS,
+      ),
+    ).toEqual({
+      jobId: 'cjob2',
+      body: { note: 'Captions are too small', style: 'karaoke', voice: 'Rachel' },
+    });
+    expect(
+      reviseAdVideoRequest({ job_id: 'cjob2', note: 'Use the owner video', script_task_id: '17tu7rphxxf' }, OPTIONS),
+    ).toEqual({
+      jobId: 'cjob2',
+      body: { note: 'Use the owner video', script_task_id: '17tu7rphxxf' },
+    });
+    const refused = (args: unknown) => typeof reviseAdVideoRequest(args, OPTIONS) === 'string';
+    expect(refused({ job_id: 'cjob2', note: 'no' })).toBe(true);
+    expect(refused({ job_id: '../x', note: 'Fix the captions' })).toBe(true);
+    expect(refused({ job_id: 'cjob2', note: 'Fix it', style: 'comic' })).toBe(true);
+    expect(refused({ job_id: 'cjob2', note: 'Fix it', voice: 'Morgan' })).toBe(true);
+    expect(refused({ job_id: 'cjob2', note: 'Fix it', script_task_id: 'https://app.clickup.com/t/x' })).toBe(true);
+    // No script field: a script the agent wrote can't be sent.
+    expect(refused({ job_id: 'cjob2', note: 'Fix it', script: 'A brand new script I wrote' })).toBe(true);
+    expect(refused({ job_id: 'cjob2', note: 'x'.repeat(601) })).toBe(true);
+  });
+
+  const revisedJob = {
+    id: 'cjob3',
+    rootId: 'cjob1',
+    version: 3,
+    status: 'queued',
+    client: 'BathPlanet',
+    style: 'karaoke',
+    voice: 'Rachel',
+    error: null,
+  } as unknown as PanelVideoJob;
+  const ports = (over: Partial<ReviseAdVideoPorts> = {}): ReviseAdVideoPorts => ({
+    options: OPTIONS,
+    mode: 'ask',
+    ask: vi.fn(async () => true),
+    send: vi.fn(async () => revisedJob),
+    wrap: (text: string) => `<data>${text}</data>`,
+    ...over,
+  });
+
+  it('asks first in Ask mode, then answers with the new version for the user', async () => {
+    const p = ports();
+    const result = await runReviseAdVideo({ job_id: 'cjob2', note: 'Captions are too small' }, p);
+    expect(p.ask).toHaveBeenCalledWith({ jobId: 'cjob2', body: { note: 'Captions are too small' } });
+    expect(p.send).toHaveBeenCalledWith('cjob2', { note: 'Captions are too small' });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('revise_ad_video · version 3 queued');
+    expect(result.text).toContain('<data>BathPlanet: version 3 (job cjob3), karaoke captions, voice Rachel.</data>');
+    expect(result.text).toMatch(/version 3 is queued and will appear in the Videos view/);
+  });
+
+  it("sends nothing when declined, not offered, or when the call does not fit, and passes on Command Center's refusal", async () => {
+    const declined = ports({ ask: vi.fn(async () => false) });
+    expect((await runReviseAdVideo({ job_id: 'cjob2', note: 'Fix the captions' }, declined)).text).toMatch(
+      /the user declined/,
+    );
+    expect(declined.send).not.toHaveBeenCalled();
+    expect(
+      (await runReviseAdVideo({ job_id: 'cjob2', note: 'Fix the captions' }, ports({ options: null }))).text,
+    ).toMatch(/not available/);
+    const bad = ports();
+    expect((await runReviseAdVideo({ job_id: 'cjob2' }, bad)).text).toMatch(/^error INVALID_ARGUMENT/);
+    expect(bad.ask).not.toHaveBeenCalled();
+    const auto = ports({
+      mode: 'auto',
+      send: vi.fn(async () => {
+        throw new Error('This version is still being made. Ask for changes once it has finished.');
+      }),
+    });
+    const refused = await runReviseAdVideo({ job_id: 'cjob2', note: 'Fix the captions' }, auto);
+    expect(auto.ask).not.toHaveBeenCalled();
+    expect(refused).toEqual({
+      text: 'revise_ad_video · refused (nothing was made)\n<data>This version is still being made. Ask for changes once it has finished.</data>',
+      isError: true,
+    });
+  });
+
+  it('is guided by the revision rules: restate, ask, never invent a script, confirm, one at a time, say what cannot be done', () => {
+    const prompt = adVideoPrompt(OPTIONS);
+    expect(prompt).toMatch(/Start by restating the video .* and the reviewer's latest note/);
+    expect(prompt).toMatch(/What should change: 1\) captions 2\) voice 3\) script 4\) logo 5\) B-roll/);
+    expect(prompt).toContain('NEVER rewrite or invent a script.');
+    expect(prompt).toMatch(/ask the user to confirm before you call revise_ad_video/);
+    expect(prompt).toMatch(/Send one revision at a time.*new version's number.*Videos view/);
+    expect(prompt).toMatch(
+      /a logo, brand colours, B-roll, or editing the script text itself\. Say so plainly.*never say it was done/,
     );
   });
 });

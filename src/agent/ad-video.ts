@@ -15,13 +15,22 @@ import type {
   AdVideoGuide,
   AdVideoQueued,
   AdVideoRequest,
+  PanelVideoJob,
   RecentClient,
+  RevisionBody,
   ScriptLimits,
   VideoOptions,
 } from '@src/store/command-center';
 import type { AgentTool } from './tools';
 
 export { AD_VIDEO_GUIDE, RENDER_AD_VIDEO };
+
+/** Asks Command Center for the next version of a finished ad video (2026-12-01: a video's revision chat). */
+export const REVISE_AD_VIDEO = 'revise_ad_video';
+/** Command Center keeps a revision note to 600 characters. */
+export const MAX_REVISION_NOTE = 600;
+/** A Command Center job id: a cuid. */
+const JOB_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const MAX_SCRIPT_CHARS = 4000;
 export const MAX_RECENT_CLIENTS = 10;
@@ -159,6 +168,44 @@ export function adVideoAgentTools(options: VideoOptions | null): AgentTool[] {
         additionalProperties: false,
       },
     },
+    {
+      name: REVISE_AD_VIDEO,
+      source: 'agent',
+      group: 'files',
+      description: `Ask for changes on a finished (or failed) ad video: Command Center makes its next version and the render machine regenerates it. Give the job id of the video's latest version and a note of what should change, in the user's words; optionally another caption style, another approved voice, or another of the client's approved scripts by its ClickUp task id (from ${AD_VIDEO_GUIDE}). Never put a script you wrote in the note. It answers at once with the new version, queued; do not wait for it. Send one revision at a time. In Ask mode the user approves it first.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          job_id: { type: 'string', maxLength: 64, description: "The id of the video's latest version" },
+          note: {
+            type: 'string',
+            maxLength: MAX_REVISION_NOTE,
+            description:
+              "What should change, in the user's words; also what can't be done yet (a logo, colours, B-roll)",
+          },
+          style: {
+            type: 'string',
+            enum: options.styles,
+            description: 'Another caption style, only if the user wants one',
+          },
+          ...(options.voices.length
+            ? {
+                voice: {
+                  type: 'string',
+                  enum: options.voices.map(v => v.name),
+                  description: 'Another approved voice, only if the user wants one',
+                },
+              }
+            : {}),
+          script_task_id: {
+            type: 'string',
+            description: "Another of the client's approved scripts, by its ClickUp task id (from ad_video_guide)",
+          },
+        },
+        required: ['job_id', 'note'],
+        additionalProperties: false,
+      },
+    },
   ];
 }
 
@@ -190,6 +237,15 @@ export function adVideoPrompt(options: VideoOptions): string {
     '3. If a client has fewer approved scripts than videos asked for, say so in the plan and vary only the style and voice. Never invent a script.',
     `4. At most ${cap} videos for one request. If the user asks for more, say so and plan ${cap}.`,
     `5. Once the user confirms, call ${RENDER_AD_VIDEO} once per video, one call per reply, in the plan's order. Stop at the first refusal (the daily limit, no approved voice and so on) and tell the user which videos were sent and which were not.`,
+    '',
+    `Revisions (a chat opened with "Request changes" starts with the video's details: its client, versions, source, style, voice, notes and link):`,
+    '',
+    "1. Start by restating the video (client, version, style, voice) and the reviewer's latest note, in two or three short lines.",
+    '2. If what should change is vague, ask with ask_user (kind "input"), one question at a time, for example: "What should change: 1) captions 2) voice 3) script 4) logo 5) B-roll 6) something else?"',
+    "3. NEVER rewrite or invent a script. Use only words the user types (put them in the note) or one of the client's approved scripts by script_task_id from ad_video_guide.",
+    `4. Say the plan in one or two sentences (the note you will send and anything you switch) and ask the user to confirm before you call ${REVISE_AD_VIDEO}.`,
+    `5. Send one revision at a time, on the video's latest version. Then tell the user the new version's number and that it will appear in the Videos view when it is made.`,
+    '6. Some changes cannot be made yet: a logo, brand colours, B-roll, or editing the script text itself. Say so plainly, put the request in the note so the render machine and the team see it, and never say it was done.',
   ].join('\n');
 }
 
@@ -472,5 +528,93 @@ export async function runRenderAdVideo(
       'The render machine makes it in the background. Do not wait for it or check on it: tell the user it is queued, and that its progress, and the video and a link per size when it is done, are in the Videos view on the right of this panel.',
     ].join('\n'),
     isError: false,
+  };
+}
+
+/* revise_ad_video */
+
+/** Checks a revise_ad_video call against Command Center's choices. A string says what is wrong, for the model to fix. */
+export function reviseAdVideoRequest(
+  args: unknown,
+  options: VideoOptions,
+): { jobId: string; body: RevisionBody } | string {
+  const voices = options.voices.flatMap(v => [v.name, v.id]);
+  const schema = z.strictObject({
+    job_id: z.string().trim().regex(JOB_ID_RE, "the job id of the video's latest version"),
+    note: z.string().trim().min(3, 'say what should change').max(MAX_REVISION_NOTE),
+    style: z.enum(options.styles as [string, ...string[]]).optional(),
+    voice: voices.length
+      ? z
+          .enum(voices as [string, ...string[]], {
+            error: `one of the approved voices: ${options.voices.map(v => v.name).join(', ')}`,
+          })
+          .optional()
+      : z.undefined({ error: 'no voice is approved yet' }).optional(),
+    script_task_id: z.string().trim().regex(CLICKUP_TASK_ID_RE, 'the ClickUp task id, not a link').optional(),
+  });
+  const parsed = schema.safeParse(args ?? {});
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.length ? `${issue.path.join('.')}: ` : '';
+    return `${where}${issue?.message ?? 'the arguments do not fit'}.`;
+  }
+  const { job_id, note, style, voice, script_task_id } = parsed.data;
+  return {
+    jobId: job_id,
+    body: {
+      note,
+      ...(style ? { style } : {}),
+      ...(voice ? { voice } : {}),
+      ...(script_task_id ? { script_task_id } : {}),
+    },
+  };
+}
+
+export interface ReviseAdVideoPorts {
+  /** Command Center's choices for this person; null when their role can't make ad videos. */
+  options: VideoOptions | null;
+  mode: 'ask' | 'auto';
+  /** The Ask card (a Command Center action card): true when the person approves. */
+  ask: (request: { jobId: string; body: RevisionBody }) => Promise<boolean>;
+  /** Asks Command Center for the next version; throws its words when it refuses. */
+  send: (jobId: string, body: RevisionBody) => Promise<PanelVideoJob>;
+  /** Marks Command Center's words as company data for the model. */
+  wrap: (text: string) => string;
+}
+
+/** One revise_ad_video call: checks it, asks first in Ask mode, sends it, and answers with the new version at once. */
+export async function runReviseAdVideo(
+  args: unknown,
+  ports: ReviseAdVideoPorts,
+): Promise<{ text: string; isError: boolean }> {
+  if (!ports.options)
+    return { text: `error: ${REVISE_AD_VIDEO} is not available to this person's role.`, isError: true };
+  const request = reviseAdVideoRequest(args, ports.options);
+  if (typeof request === 'string')
+    return { text: `error INVALID_ARGUMENT (nothing was sent)\n${request}`, isError: true };
+  if (ports.mode === 'ask' && !(await ports.ask(request))) {
+    return { text: `${REVISE_AD_VIDEO} · the user declined; no revision was asked for.`, isError: true };
+  }
+  let job: PanelVideoJob;
+  try {
+    job = await ports.send(request.jobId, request.body);
+  } catch (error) {
+    return {
+      text: `${REVISE_AD_VIDEO} · refused (nothing was made)\n${ports.wrap(String((error as Error)?.message ?? error))}`,
+      isError: true,
+    };
+  }
+  const version = job.version ?? 2;
+  return {
+    text: [
+      `${REVISE_AD_VIDEO} · version ${version} ${job.status === 'failed' ? 'failed' : 'queued'}`,
+      ports.wrap(
+        `${job.client ?? 'The video'}: version ${version} (job ${job.id}), ${job.style} captions, voice ${job.voice}.${job.status === 'failed' && job.error ? `\n${job.error}` : ''}`,
+      ),
+      job.status === 'failed'
+        ? 'Tell the user the render machine did not take it, in its words above.'
+        : `Tell the user version ${version} is queued and will appear in the Videos view on the right of this panel when it is made. Do not wait for it or check on it.`,
+    ].join('\n'),
+    isError: job.status === 'failed',
   };
 }

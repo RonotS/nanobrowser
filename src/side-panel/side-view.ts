@@ -1,6 +1,7 @@
 // The side views' pure parts (tested): sorting tasks into sections, the due label, filtering rows by words, what Ask
 // hands the chat, Meeting prep's calls by day, and the ad videos' links and labels.
 import type { PanelPrepCall, PanelTask, PanelVideoJob } from '@src/store/command-center';
+import type { ConversationTopic } from '@src/store/types';
 
 export interface TaskSections {
   overdue: PanelTask[];
@@ -170,5 +171,75 @@ export function videoSections(jobs: PanelVideoJob[]): VideoSections {
     fresh: jobs.filter(isNew),
     unreviewed: jobs.filter(unreviewed),
     clients: [...folders.values()].sort((a, b) => latest(b) - latest(a) || (a.name ?? '').localeCompare(b.name ?? '')),
+  };
+}
+
+const REVIEW_WORDS: Record<PanelVideoJob['review'], string> = {
+  none: 'not reviewed',
+  approved: 'approved',
+  needs_changes: 'needs changes',
+};
+
+/** "Style pop → karaoke · Voice John → Rachel · Script → Owner video": a version's switches, for the chat. */
+function changesWords(changes: NonNullable<PanelVideoJob['versions']>[number]['changes']): string {
+  if (!changes) return '';
+  return [
+    changes.style ? `Style ${changes.style.from} → ${changes.style.to}` : null,
+    changes.voice ? `Voice ${changes.voice.from} → ${changes.voice.to}` : null,
+    changes.script ? `Script → ${changes.script.to}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/**
+ * What a revision chat starts from (2026-12-01): the video as Command Center described it in the Videos view — client,
+ * version, source, style, voice, sizes, the review, every version's note and switches, the link to watch it, and the
+ * job id of its latest version (what revise_ad_video asks for). Plain text; Command Center's words, for the agent.
+ */
+export function revisionDetails(job: PanelVideoJob): string {
+  const version = job.version ?? 1;
+  const watch = playableFiles(job).map(f => `${sizeLabel(f.size)}: ${f.play ?? f.url}`);
+  const lines = [
+    `Ad video: ${job.client ?? 'client removed'} · version ${version} · ${job.status} · ${REVIEW_WORDS[job.review] ?? job.review}`,
+    job.source.kind === 'clickup'
+      ? `Source: ClickUp task ${job.source.ref} (${job.source.url})`
+      : `Source: script "${job.source.ref}"`,
+    `Style ${job.style} · voice ${job.voice} · sizes ${job.sizes.map(sizeLabel).join(', ')}`,
+    watch.length ? `Watch it: ${watch.join(' · ')}` : 'Watch it: no playable file yet',
+    `Job id of the latest version: ${job.id}`,
+  ];
+  if (job.status === 'failed' && job.error) lines.push(`Why it failed: ${job.error}`);
+  const versions = job.versions ?? [];
+  if (versions.length) {
+    lines.push('Versions:');
+    for (const v of versions) {
+      const parts = [
+        `v${v.version}`,
+        v.version === 1 ? 'first version' : `asked by ${v.by ?? 'someone'}`,
+        v.status,
+        REVIEW_WORDS[v.review] ?? v.review,
+        v.note ? `note: "${v.note}"` : null,
+        changesWords(v.changes) || null,
+      ].filter(Boolean);
+      lines.push(`- ${parts.join(' · ')}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+/** The first message of a video's revision chat. */
+export function revisionSeed(job: PanelVideoJob): string {
+  return `I want changes on this ad video.\n\n${revisionDetails(job)}`;
+}
+
+/** The chat a video's "Request changes" opens: the same video (its first version) finds the same chat. */
+export function revisionTopic(job: PanelVideoJob): ConversationTopic {
+  return {
+    kind: 'video-revision',
+    jobId: job.id,
+    rootId: job.rootId ?? job.id,
+    ...(job.client ? { client: job.client } : {}),
+    version: job.version ?? 1,
   };
 }

@@ -30,6 +30,7 @@ import {
   readVideoOptions,
   refreshKnowledge,
   requestAdVideo,
+  requestRevision,
   saveChatToCommandCenter,
 } from '@src/store/command-center';
 import type { CommandCenterConnection, VideoOptions } from '@src/store/command-center';
@@ -39,8 +40,10 @@ import {
   adVideoPrompt,
   newAdVideoBatch,
   RENDER_AD_VIDEO,
+  REVISE_AD_VIDEO,
   runAdVideoGuide,
   runRenderAdVideo,
+  runReviseAdVideo,
 } from '@src/agent/ad-video';
 import type { AdVideoBatch } from '@src/agent/ad-video';
 import { historyTranscript } from '@src/agent/history';
@@ -56,6 +59,7 @@ import {
   createConversation,
   deleteConversation,
   deleteEverything,
+  findTopicConversation,
   getConversation,
   listConversations,
   getRun,
@@ -69,6 +73,7 @@ import {
   titleFrom,
   updateConversation,
 } from '@src/store/conversations';
+import { checkTopic, topicTitle } from '@src/store/conversation-topic';
 import { DEFAULT_SETTINGS, getLive, removeLive, setLive, settingsStorage } from '@src/store/settings';
 import { NOTE_LABEL, RunWriter } from '@src/agent/records';
 import { planRestore, RESTART_NOTE, takenOver } from '@src/agent/restore';
@@ -894,6 +899,26 @@ export class RunManager {
       conversation = await getConversation(command.conversationId);
       if (conversation && !(await this.#takeUp(connection, conversation.id))) return;
     }
+    // A chat the panel opens for one thing (a video's revision chat): the one already opened for it is taken up, as if
+    // it were opened from Recent tasks and the message sent there, so the same video finds the same chat.
+    const topic = command.conversationId ? null : checkTopic(command.topic);
+    if (!conversation && topic) {
+      const existing = await findTopicConversation(topic);
+      if (existing) {
+        await this.#subscribe(connection, command.tabId, existing.id);
+        if (!(await this.#takeUp(connection, existing.id))) return;
+        conversation = existing;
+        // It now follows the version it was opened on again ("Revision: BathPlanet v2"), unless the user renamed it.
+        const updated = await updateConversation(existing.id, {
+          topic,
+          ...(existing.titleByUser ? {} : { title: topicTitle(topic) }),
+        });
+        if (updated) {
+          conversation = updated;
+          this.emit(existing.id, { type: 'conversation', conversation: updated });
+        }
+      }
+    }
     if (!conversation) {
       // A new conversation starts from a fresh brief (a short wait at most): the lessons from earlier chats are in it.
       await freshBrief();
@@ -901,6 +926,7 @@ export class RunManager {
         mode: command.mode,
         tabs: [command.tabId],
         ...(command.temporary ? { temporary: true } : {}),
+        ...(topic && !command.temporary ? { topic, title: topicTitle(topic) } : {}),
       });
       // The live pair is written before the conversation's state is published.
       if (command.model) await setLive(conversation.id, { model: command.model, reasoning: command.reasoning });
@@ -1097,6 +1123,7 @@ export class RunManager {
     }
     if (call.toolName === RENDER_AD_VIDEO) return this.#renderAdVideo(conversationId, call, signal, wrap);
     if (call.toolName === AD_VIDEO_GUIDE) return this.#adVideoGuide(call, signal, wrap);
+    if (call.toolName === REVISE_AD_VIDEO) return this.#reviseAdVideo(conversationId, call, signal, wrap);
     if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
     const args = (call.input ?? {}) as Record<string, unknown>;
     const check = checkSave(args);
@@ -1518,6 +1545,37 @@ export class RunManager {
       send: request => requestAdVideo(request, signal),
       wrap: text => wrap(text, { site: 'Command Center' }),
       batch: this.#adVideoBatch(conversationId),
+    });
+  }
+
+  /**
+   * `revise_ad_video`: the next version of a finished ad video, through Command Center. Like render_ad_video it changes
+   * Command Center, not a page: Ask mode shows the same Command Center action card first.
+   */
+  async #reviseAdVideo(
+    conversationId: string,
+    call: ToolCallRequest,
+    signal: AbortSignal,
+    wrap: (text: string, source: { site: string }) => string,
+  ): Promise<{ text: string; isError: boolean }> {
+    const connection = await commandCenterStorage.get();
+    if (!connection) return { text: 'error: the user is not signed in to Command Center.', isError: true };
+    return runReviseAdVideo(call.input, {
+      options: await this.#videoOptionsFor(connection),
+      mode: (this.#modes.get(conversationId) ?? 'ask') === 'ask' ? 'ask' : 'auto',
+      ask: async request =>
+        (await this.broker.open<'approve' | 'decline'>(
+          conversationId,
+          'cc-action',
+          {
+            tool: REVISE_AD_VIDEO,
+            what: 'Ask the render machine for a new version of an ad video.',
+            args: JSON.stringify({ job_id: request.jobId, ...request.body }, null, 2).slice(0, 1200),
+          },
+          signal,
+        )) === 'approve',
+      send: (jobId, body) => requestRevision(jobId, body),
+      wrap: text => wrap(text, { site: 'Command Center' }),
     });
   }
 
