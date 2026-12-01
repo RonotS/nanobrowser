@@ -673,6 +673,7 @@ function VideoJob({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const files = playableFiles(job);
+  const player = files.find(f => f.play);
   const status = VIDEO_STATUS[job.status] ?? VIDEO_STATUS.failed;
   const decide = async (decision: 'approved' | 'needs_changes') => {
     setBusy(true);
@@ -710,9 +711,17 @@ function VideoJob({
       ) : null}
       {files.length ? (
         <>
-          {/* The render machine burns the captions into the ad itself; there is no separate caption file to add. */}
-          {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-          <video src={files[0].url} controls preload="metadata" className="mt-2 max-h-80 w-full rounded-lg bg-black" />
+          {player?.play ? (
+            // The render machine burns the captions into the ad itself; there is no separate caption file to add.
+            // eslint-disable-next-line jsx-a11y/media-has-caption
+            <video
+              src={player.play}
+              controls
+              preload="metadata"
+              className="mt-2 max-h-80 w-full rounded-lg bg-black"
+              data-video-player
+            />
+          ) : null}
           <span className="mt-1 flex flex-wrap items-center gap-1">
             {files.map(f => (
               <button

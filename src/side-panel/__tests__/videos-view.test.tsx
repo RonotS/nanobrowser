@@ -89,6 +89,28 @@ describe('the Videos view', () => {
     expect(render(data([job({ status: 'rendering', files: [] })]))).toContain('>Rendering<');
   });
 
+  it("plays a Drive file through Command Center's signed link, and opens the Drive link itself", () => {
+    const drive = 'https://drive.google.com/file/d/1c-VEu19eJtzgbgtgtAaJcHYtzx2m1bpp/preview';
+    const play = 'https://cc.example/api/video-file/j1/9x16?exp=1764590400&sig=ab';
+    const html = render(data([job({ files: [{ size: '9x16', url: drive, play }] })]));
+    expect(html).toContain(`src="${play.replace(/&/g, '&amp;')}"`);
+    expect(html).not.toContain(`src="${drive}"`);
+    expect(html).toContain('data-video-file="9x16"');
+    expect(playableFiles(job({ files: [{ size: '9x16', url: drive, play }] }))).toEqual([
+      { size: '9x16', url: drive, play },
+    ]);
+    // No play link (Command Center could not sign one): no player, the file is still linked.
+    const unsigned = render(data([job({ files: [{ size: '9x16', url: drive, play: null }] })]));
+    expect(unsigned).not.toContain('<video');
+    expect(unsigned).toContain('data-video-file="9x16"');
+    // A play link that is not https is never played.
+    expect(
+      playableFiles(job({ files: [{ size: '9x16', url: drive, play: 'javascript:alert(1)' }] }))[0].play,
+    ).toBeNull();
+    // An older Command Center sends no play link: the url plays, as before.
+    expect(playableFiles(job())[0].play).toBe('https://cdn.example.com/a.mp4');
+  });
+
   it('never plays a link that is not https', () => {
     const html = render(data([job({ files: [{ size: '9x16', url: 'http://cdn.example.com/a.mp4' }] })]));
     expect(html).not.toContain('<video');
