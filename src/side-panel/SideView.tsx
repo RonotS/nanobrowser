@@ -6,8 +6,16 @@
 // sends it back. Its text comes from Command Center and the render machine and is shown as text.
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { readPanel, refreshPrep, reviewVideo } from '@src/store/command-center';
-import type { PanelData, PanelPrepCall, PanelTask, PanelVideoJob, PanelView } from '@src/store/command-center';
+import { readPanel, readReviseOptions, refreshPrep, requestRevision, reviewVideo } from '@src/store/command-center';
+import type {
+  PanelData,
+  PanelPrepCall,
+  PanelTask,
+  PanelVideoJob,
+  PanelVideoVersion,
+  PanelView,
+  ReviseOptions,
+} from '@src/store/command-center';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { ChevronIcon, MicIcon, RestartIcon, SpinnerIcon } from '@src/ui/icons';
@@ -21,11 +29,13 @@ import {
   matching,
   playableFiles,
   prepDetails,
+  sameVideo,
   prepSections,
   sizeLabel,
   taskDetails,
   taskSections,
   VIDEO_POLL_MS,
+  videoSections,
 } from './side-view';
 import type { SideAsk } from './side-view';
 
@@ -162,7 +172,8 @@ export function SideView({
                 prev
                   ? {
                       ...(prev as PanelData['videos']),
-                      jobs: (prev as PanelData['videos']).jobs.map(j => (j.id === job.id ? job : j)),
+                      // A revision answers the video with its new version's id: match the video, not the id.
+                      jobs: (prev as PanelData['videos']).jobs.map(j => (sameVideo(j, job) ? job : j)),
                     }
                   : prev,
               )
@@ -633,7 +644,7 @@ const VIDEO_STATUS = {
   failed: { tone: 'red', label: 'side.videos.failed' },
 } as const satisfies Record<PanelVideoJob['status'], { tone: 'grey' | 'blue' | 'green' | 'red'; label: MessageKey }>;
 
-/** The Videos view's list (exported for its tests). */
+/** The Videos view (exported for its tests): what's new, what waits for a review, and a folder per client. */
 export function Videos({
   data,
   query,
@@ -643,6 +654,8 @@ export function Videos({
   query: string;
   onChanged: (job: PanelVideoJob) => void;
 }) {
+  // What's new and Unreviewed start open, client folders closed.
+  const [folds, setFolds] = useState<Record<string, boolean>>({ new: true, unreviewed: true });
   const shown = matching(data.jobs, query, job => [
     job.client,
     job.by,
@@ -650,14 +663,278 @@ export function Videos({
     job.voice,
     job.source.ref,
     job.status,
+    ...(job.versions ?? []).map(v => v.note),
   ]);
   if (!shown.length) return <Empty filtered={data.jobs.length > 0} />;
-  return (
+  const sections = videoSections(shown);
+  const toggle = (key: string) => setFolds(f => ({ ...f, [key]: !f[key] }));
+  const list = (jobs: PanelVideoJob[], place: string) => (
     <ul className="flex flex-col gap-1">
-      {shown.map(job => (
-        <VideoJob key={job.id} job={job} canReview={data.canReview} onChanged={onChanged} />
+      {jobs.map(job => (
+        <VideoJob key={`${place}:${job.rootId ?? job.id}`} job={job} canReview={data.canReview} onChanged={onChanged} />
       ))}
     </ul>
+  );
+  const count = (n: number) => (n === 1 ? t('side.videos.countOne') : t('side.videos.countMany', { count: String(n) }));
+  return (
+    <div className="flex flex-col gap-2">
+      <Fold
+        id="new"
+        title={t('side.videos.sectionNew')}
+        meta={sections.fresh.length ? count(sections.fresh.length) : t('side.videos.nothingNew')}
+        open={!!folds.new}
+        onToggle={() => toggle('new')}>
+        {sections.fresh.length ? list(sections.fresh, 'new') : null}
+      </Fold>
+      <Fold
+        id="unreviewed"
+        title={t('side.videos.sectionUnreviewed')}
+        meta={sections.unreviewed.length ? count(sections.unreviewed.length) : t('side.videos.allReviewed')}
+        open={!!folds.unreviewed}
+        onToggle={() => toggle('unreviewed')}>
+        {sections.unreviewed.length ? list(sections.unreviewed, 'unreviewed') : null}
+      </Fold>
+      <h3 className="px-2 pt-1 text-xs font-semibold uppercase tracking-wide text-nb-muted">
+        {t('side.videos.clients')}
+      </h3>
+      {sections.clients.map(c => (
+        <Fold
+          key={c.key}
+          id={`client:${c.key}`}
+          folder
+          title={c.name ?? t('side.videos.noClient')}
+          meta={[
+            count(c.jobs.length),
+            c.unreviewed ? t('side.videos.unreviewedCount', { count: String(c.unreviewed) }) : null,
+            c.inProgress ? t('side.videos.inProgressCount', { count: String(c.inProgress) }) : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          open={!!folds[`client:${c.key}`]}
+          onToggle={() => toggle(`client:${c.key}`)}>
+          {list(c.jobs, `client:${c.key}`)}
+        </Fold>
+      ))}
+    </div>
+  );
+}
+
+/** A section, or a client's folder: a heading that opens and closes it, with its count. */
+function Fold({
+  id,
+  title,
+  meta,
+  open: isOpen,
+  onToggle,
+  folder = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  meta: string;
+  open: boolean;
+  onToggle: () => void;
+  folder?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section className={folder ? 'rounded-xl border border-nb-border/60' : ''} data-video-section={id}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+        className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-nb-surface">
+        <ChevronIcon size={12} className={`shrink-0 text-nb-muted transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+        <span className={`min-w-0 truncate text-sm ${folder ? 'font-medium' : 'font-semibold'} text-nb-fg`}>
+          {title}
+        </span>
+        <span className="ml-auto shrink-0 text-[11px] text-nb-muted">{meta}</span>
+      </button>
+      {isOpen ? <div className={folder ? 'px-1 pb-1' : ''}>{children}</div> : null}
+    </section>
+  );
+}
+
+/** "Style pop → karaoke · Voice John → Rachel": a revision's switches. */
+function changesText(changes: PanelVideoVersion['changes']): string {
+  if (!changes) return '';
+  return [
+    changes.style ? t('side.videos.changeStyle', { from: changes.style.from, to: changes.style.to }) : null,
+    changes.voice ? t('side.videos.changeVoice', { from: changes.voice.from, to: changes.voice.to }) : null,
+    changes.script ? t('side.videos.changeScript', { to: changes.script.to }) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+const FIELD =
+  'w-full rounded-md border border-nb-border/70 bg-nb-bg px-2 py-1 text-xs text-nb-fg focus:outline-none focus:ring-1 focus:ring-nb-accent';
+
+/** "Request changes": what should change, and optionally another style, voice or approved script. Regenerates it. */
+function RevisionForm({
+  job,
+  onDone,
+  onCancel,
+}: {
+  job: PanelVideoJob;
+  onDone: (job: PanelVideoJob) => void;
+  onCancel: () => void;
+}) {
+  const [options, setOptions] = useState<ReviseOptions | null>(null);
+  const [note, setNote] = useState('');
+  const [style, setStyle] = useState('');
+  const [voice, setVoice] = useState('');
+  const [script, setScript] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    readReviseOptions(job.id, controller.signal)
+      .then(setOptions)
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setFailure(e.message);
+      });
+    return () => controller.abort();
+  }, [job.id]);
+  const send = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      onDone(
+        await requestRevision(job.id, {
+          note,
+          ...(style ? { style } : {}),
+          ...(voice ? { voice } : {}),
+          ...(script ? { script_task_id: script } : {}),
+        }),
+      );
+    } catch (e) {
+      setFailure((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const current = options?.current ?? { style: job.style, voice: job.voice };
+  return (
+    <form
+      className="mt-2 flex flex-col gap-1.5 rounded-lg border border-nb-border/60 p-2"
+      onSubmit={e => {
+        e.preventDefault();
+        void send();
+      }}
+      data-video-revise-form>
+      <label className="flex flex-col gap-1 text-[11px] text-nb-muted">
+        {t('side.videos.whatChange')}
+        <textarea
+          value={note}
+          onChange={e => setNote(e.target.value)}
+          rows={3}
+          maxLength={600}
+          required
+          className={FIELD}
+          data-video-revise-note
+        />
+      </label>
+      <div className="grid grid-cols-3 gap-1">
+        <select
+          value={style}
+          onChange={e => setStyle(e.target.value)}
+          aria-label={t('side.videos.style')}
+          className={FIELD}
+          data-video-revise-style>
+          <option value="">{t('side.videos.keepStyle', { style: current.style })}</option>
+          {(options?.styles ?? [])
+            .filter(o => o.name !== current.style)
+            .map(o => (
+              <option key={o.name} value={o.name} title={o.description}>
+                {o.name}
+              </option>
+            ))}
+        </select>
+        <select
+          value={voice}
+          onChange={e => setVoice(e.target.value)}
+          aria-label={t('side.videos.voice')}
+          className={FIELD}
+          data-video-revise-voice>
+          <option value="">{t('side.videos.keepVoice', { voice: current.voice })}</option>
+          {(options?.voices ?? [])
+            .filter(v => v.name !== current.voice)
+            .map(v => (
+              <option key={v.id} value={v.name}>
+                {v.name}
+              </option>
+            ))}
+        </select>
+        <select
+          value={script}
+          onChange={e => setScript(e.target.value)}
+          aria-label={t('side.videos.script')}
+          disabled={!options?.scripts.length}
+          className={FIELD}
+          data-video-revise-script>
+          <option value="">{t('side.videos.keepScript')}</option>
+          {(options?.scripts ?? []).map(sc => (
+            <option key={sc.taskId} value={sc.taskId}>
+              {t('side.videos.scriptWords', { title: sc.title, words: String(sc.words) })}
+            </option>
+          ))}
+        </select>
+      </div>
+      {options?.scriptsProblem ? <p className="text-[11px] text-nb-muted">{options.scriptsProblem}</p> : null}
+      <span className="flex gap-1">
+        <button
+          type="submit"
+          disabled={busy || note.trim().length < 3}
+          className="rounded-md bg-nb-accent px-2 py-1 text-xs text-white disabled:cursor-not-allowed disabled:opacity-50"
+          data-video-revise-send>
+          {busy ? t('side.videos.sending') : t('side.videos.regenerate')}
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={busy}
+          className="rounded-md px-2 py-1 text-xs text-nb-muted hover:bg-nb-bg">
+          {t('side.videos.cancel')}
+        </button>
+      </span>
+      {failure ? (
+        <p role="alert" className="text-xs text-red-500">
+          {failure}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+/** Every version of the video, oldest first: what was asked to change, by whom, and what came of it. */
+function RevisionLog({ job }: { job: PanelVideoJob }) {
+  const [open, setOpen] = useState(false);
+  const versions = job.versions ?? [];
+  if (versions.length < 2) return null;
+  return (
+    <div className="mt-1" data-video-revisions>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="text-[11px] text-nb-accent hover:underline">
+        {t('side.videos.revisions', { count: String(versions.length - 1) })}
+      </button>
+      {open ? (
+        <ol className="mt-1 flex flex-col gap-1 border-l border-nb-border/70 pl-2">
+          {versions.map(v => (
+            <li key={v.id} className="text-[11px] text-nb-muted" data-video-version={v.version}>
+              <span className="text-nb-fg">v{v.version}</span> ·{' '}
+              {v.version === 1 ? t('side.videos.firstVersion') : t('side.videos.askedBy', { name: v.by ?? '—' })} ·{' '}
+              {t(VIDEO_STATUS[v.status]?.label ?? VIDEO_STATUS.failed.label)}
+              {v.note ? <span className="block whitespace-pre-wrap break-words text-nb-fg">“{v.note}”</span> : null}
+              {v.changes ? <span className="block">{changesText(v.changes)}</span> : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
   );
 }
 
@@ -671,10 +948,13 @@ function VideoJob({
   onChanged: (job: PanelVideoJob) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [revising, setRevising] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const files = playableFiles(job);
   const player = files.find(f => f.play);
   const status = VIDEO_STATUS[job.status] ?? VIDEO_STATUS.failed;
+  // An older Command Center sends no canRevise: its "Needs changes" is only a label, as before.
+  const revisions = job.canRevise !== undefined;
   const decide = async (decision: 'approved' | 'needs_changes') => {
     setBusy(true);
     setFailure(null);
@@ -697,12 +977,15 @@ function VideoJob({
     .join(' · ');
   const button =
     'rounded-md border border-nb-border/70 px-2 py-1 text-xs transition-colors hover:bg-nb-bg disabled:cursor-not-allowed disabled:opacity-50';
+  const showApprove = canReview && job.status === 'done';
+  const showRevise = revisions ? !!job.canRevise && !revising : canReview && job.status === 'done';
   return (
     <li className="rounded-xl p-2 hover:bg-nb-surface" data-video={job.id}>
       <span className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-nb-fg">
           {job.client ?? t('side.videos.noClient')}
         </span>
+        {(job.version ?? 1) > 1 ? <Badge tone="blue">v{job.version}</Badge> : null}
         <Badge tone={status.tone}>{t(status.label)}</Badge>
       </span>
       <span className="mt-0.5 block truncate text-[11px] text-nb-muted">{meta}</span>
@@ -739,16 +1022,26 @@ function VideoJob({
               </Badge>
             ) : null}
           </span>
-          {canReview ? (
-            <span className="mt-1 flex gap-1">
-              <button
-                type="button"
-                disabled={busy || job.review === 'approved'}
-                onClick={() => void decide('approved')}
-                data-video-approve
-                className={button}>
-                {t('side.videos.approve')}
+        </>
+      ) : null}
+      {showApprove || showRevise ? (
+        <span className="mt-1 flex gap-1">
+          {showApprove ? (
+            <button
+              type="button"
+              disabled={busy || job.review === 'approved'}
+              onClick={() => void decide('approved')}
+              data-video-approve
+              className={button}>
+              {t('side.videos.approve')}
+            </button>
+          ) : null}
+          {showRevise ? (
+            revisions ? (
+              <button type="button" onClick={() => setRevising(true)} data-video-request-changes className={button}>
+                {t('side.videos.requestChanges')}
               </button>
+            ) : (
               <button
                 type="button"
                 disabled={busy || job.review === 'needs_changes'}
@@ -757,14 +1050,25 @@ function VideoJob({
                 className={button}>
                 {t('side.videos.needsChanges')}
               </button>
-            </span>
+            )
           ) : null}
-          {failure ? (
-            <p role="alert" className="mt-1 text-xs text-red-500">
-              {failure}
-            </p>
-          ) : null}
-        </>
+        </span>
+      ) : null}
+      {revising ? (
+        <RevisionForm
+          job={job}
+          onCancel={() => setRevising(false)}
+          onDone={next => {
+            setRevising(false);
+            onChanged(next);
+          }}
+        />
+      ) : null}
+      <RevisionLog job={job} />
+      {failure ? (
+        <p role="alert" className="mt-1 text-xs text-red-500">
+          {failure}
+        </p>
       ) : null}
     </li>
   );

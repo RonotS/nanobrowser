@@ -137,3 +137,38 @@ export function playableFiles(job: PanelVideoJob): Array<{ size: string; url: st
     return [{ size: f.size, url, play: f.play === undefined ? url : safeVideoUrl(f.play) }];
   });
 }
+
+/** The same video, whatever its version: a revision answers the video with a new id (its new version). */
+export const sameVideo = (a: PanelVideoJob, b: PanelVideoJob) => (a.rootId ?? a.id) === (b.rootId ?? b.id);
+
+export interface VideoSections {
+  fresh: PanelVideoJob[];
+  unreviewed: PanelVideoJob[];
+  clients: Array<{ key: string; name: string | null; jobs: PanelVideoJob[]; unreviewed: number; inProgress: number }>;
+}
+
+/**
+ * The Videos view's sections: what's new, what waits for a review, and a folder per client, latest activity first.
+ * Command Center says what is new and unreviewed; for an older one that doesn't, unfinished videos are new and
+ * finished unreviewed ones are unreviewed. (Command Center's page cuts its list the same way: videoSections in its
+ * src/lib/creative-lab.ts.)
+ */
+export function videoSections(jobs: PanelVideoJob[]): VideoSections {
+  const isNew = (j: PanelVideoJob) => j.isNew ?? (j.status === 'queued' || j.status === 'rendering');
+  const unreviewed = (j: PanelVideoJob) => j.unreviewed ?? (j.status === 'done' && j.review === 'none');
+  const folders = new Map<string, VideoSections['clients'][number]>();
+  for (const j of jobs) {
+    const key = j.clientId ?? j.client ?? '';
+    const f = folders.get(key) ?? { key, name: j.client, jobs: [], unreviewed: 0, inProgress: 0 };
+    f.jobs.push(j);
+    if (unreviewed(j)) f.unreviewed++;
+    if (j.status === 'queued' || j.status === 'rendering') f.inProgress++;
+    folders.set(key, f);
+  }
+  const latest = (f: VideoSections['clients'][number]) => Math.max(...f.jobs.map(j => Date.parse(j.updatedAt) || 0));
+  return {
+    fresh: jobs.filter(isNew),
+    unreviewed: jobs.filter(unreviewed),
+    clients: [...folders.values()].sort((a, b) => latest(b) - latest(a) || (a.name ?? '').localeCompare(b.name ?? '')),
+  };
+}
