@@ -2,7 +2,15 @@
 // and only https links are played or opened.
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { askedLabel, hasUnfinished, playableFiles, safeVideoUrl, sizeLabel } from '../side-view';
+import {
+  askedLabel,
+  hasUnfinished,
+  playableFiles,
+  safeVideoUrl,
+  sameVideo,
+  sizeLabel,
+  videoSections,
+} from '../side-view';
 import { Videos } from '../SideView';
 import { PanelRail } from '../PanelRail';
 import type { PanelVideoJob, PanelVideos } from '@src/store/command-center';
@@ -25,6 +33,8 @@ const job = (over: Partial<PanelVideoJob> = {}): PanelVideoJob => ({
   review: 'none',
   createdAt: '2026-12-01T15:00:00.000Z',
   updatedAt: '2026-12-01T15:05:00.000Z',
+  // Command Center marks a video changed in the last day as new: these show in the open "What's new" section.
+  isNew: true,
   ...over,
 });
 
@@ -146,5 +156,97 @@ describe('the rail', () => {
     expect(rail('videos', ['videos'])).not.toContain('data-fresh');
     expect(rail('chat', [])).not.toContain('data-fresh');
     expect(rail('chat', [])).toContain('aria-label="Ad videos"');
+  });
+});
+
+describe('sections, folders and revisions', () => {
+  const two = [
+    job({
+      id: 'a',
+      clientId: 'c1',
+      client: 'BathPlanet',
+      isNew: true,
+      unreviewed: true,
+      review: 'none',
+      updatedAt: '2026-12-01T16:00:00.000Z',
+    }),
+    job({ id: 'b', clientId: 'c2', client: 'Granite', isNew: false, unreviewed: false, review: 'approved' }),
+    job({ id: 'c', clientId: 'c2', client: 'Granite', isNew: false, unreviewed: true, review: 'none', status: 'done' }),
+  ];
+
+  it("cuts the videos into what's new, unreviewed and a folder per client, latest activity first", () => {
+    const s = videoSections(two);
+    expect(s.fresh.map(j => j.id)).toEqual(['a']);
+    expect(s.unreviewed.map(j => j.id)).toEqual(['a', 'c']);
+    expect(s.clients.map(c => [c.name, c.jobs.length, c.unreviewed, c.inProgress])).toEqual([
+      ['BathPlanet', 1, 1, 0],
+      ['Granite', 2, 1, 0],
+    ]);
+    // An older Command Center sends no flags: unfinished is new, finished and unreviewed is unreviewed.
+    const old = videoSections([
+      job({ isNew: undefined, status: 'rendering', files: [] }),
+      job({ id: 'd', isNew: undefined, review: 'none' }),
+    ]);
+    expect(old.fresh.map(j => j.status)).toEqual(['rendering']);
+    expect(old.unreviewed.map(j => j.id)).toEqual(['d']);
+  });
+
+  it('shows the open sections with their counts, and client folders closed', () => {
+    const html = render(data(two, true));
+    expect(html).toContain('data-video-section="new"');
+    expect(html).toMatch(/What&#x27;s new<\/span><span[^>]*>1 video</);
+    expect(html).toMatch(/Unreviewed<\/span><span[^>]*>2 videos</);
+    expect(html).toMatch(/Granite<\/span><span[^>]*>2 videos · 1 unreviewed</);
+    // Folders are closed: Granite's approved video ("b") is in no open section.
+    expect(html).not.toContain('data-video="b"');
+  });
+
+  it('offers Request changes to whoever may revise, and the old Needs changes label to an older Command Center', () => {
+    const revisable = render(data([job({ canRevise: true, review: 'none', unreviewed: true })], true));
+    expect(revisable).toContain('data-video-request-changes');
+    expect(revisable).not.toContain('data-video-changes');
+    const notMine = render(data([job({ canRevise: false, mine: false })], false));
+    expect(notMine).not.toContain('data-video-request-changes');
+    const older = render(data([job({ canRevise: undefined, review: 'none' })], true));
+    expect(older).toContain('data-video-changes');
+    expect(older).not.toContain('data-video-request-changes');
+  });
+
+  it('shows the version and a Revisions button on a revised video', () => {
+    const versions = [
+      {
+        id: 'j1',
+        version: 1,
+        status: 'done' as const,
+        review: 'needs_changes' as const,
+        note: null,
+        changes: null,
+        by: 'Johana',
+        createdAt: '2026-12-01T15:00:00.000Z',
+        files: [],
+        error: null,
+      },
+      {
+        id: 'j2',
+        version: 2,
+        status: 'done' as const,
+        review: 'none' as const,
+        note: 'Captions are too small',
+        changes: { style: { from: 'pop', to: 'karaoke' } },
+        by: 'Bashir',
+        createdAt: '2026-12-01T15:30:00.000Z',
+        files: [],
+        error: null,
+      },
+    ];
+    const html = render(data([job({ id: 'j2', rootId: 'j1', version: 2, versions })], true));
+    expect(html).toContain('>v2<');
+    expect(html).toContain('data-video-revisions');
+    expect(html).toContain('Revisions (1)');
+  });
+
+  it('matches a revised video to the one it replaces by the first version', () => {
+    expect(sameVideo(job({ id: 'j2', rootId: 'j1' }), job({ id: 'j1', rootId: 'j1' }))).toBe(true);
+    expect(sameVideo(job({ id: 'j2', rootId: 'j1' }), job({ id: 'j9' }))).toBe(false);
   });
 });

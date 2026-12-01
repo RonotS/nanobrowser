@@ -891,6 +891,60 @@ export interface PanelVideoJob {
   review: 'none' | 'approved' | 'needs_changes';
   createdAt: string;
   updatedAt: string;
+  /*
+   * Revisions and sections (2026-12-01). Optional: an older Command Center sends none of them, and the view then
+   * shows one flat list with the old Approve / Needs changes buttons.
+   */
+  clientId?: string;
+  /** The latest version's number. */
+  version?: number;
+  /** The first version's id: the video, whatever its version. */
+  rootId?: string;
+  /** Every version, oldest first: the revision log. */
+  versions?: PanelVideoVersion[];
+  /** In progress, or changed in the last day. */
+  isNew?: boolean;
+  /** Finished and neither approved nor sent back. */
+  unreviewed?: boolean;
+  /** This person may ask for changes (a manager, or the person whose video it is). */
+  canRevise?: boolean;
+}
+
+/** One version in a video's revision log. */
+export interface PanelVideoVersion {
+  id: string;
+  version: number;
+  status: PanelVideoJob['status'];
+  review: PanelVideoJob['review'];
+  /** What was asked to change for this version; null on the first. */
+  note: string | null;
+  changes: {
+    style?: { from: string; to: string };
+    voice?: { from: string; to: string };
+    script?: { from: string; to: string };
+  } | null;
+  /** Who asked for this version. */
+  by: string | null;
+  createdAt: string;
+  files: Array<{ size: string; url: string; play?: string | null }>;
+  error: string | null;
+}
+
+/** What the "Request changes" form offers for one video. */
+export interface ReviseOptions {
+  styles: Array<{ name: string; description: string }>;
+  voices: Array<{ id: string; name: string }>;
+  scripts: Array<{ taskId: string; title: string; words: number; seconds: number }>;
+  scriptsProblem: string | null;
+  current: { style: string; voice: string };
+}
+
+/** What to change: a note, and optionally another style, approved voice or approved script. */
+export interface RevisionBody {
+  note: string;
+  style?: string;
+  voice?: string;
+  script_task_id?: string;
 }
 
 export interface PanelVideos {
@@ -1267,6 +1321,42 @@ export async function requestAdVideo(input: AdVideoRequest, signal?: AbortSignal
     voice: data.voice ?? input.voice,
     sizes: Array.isArray(data.sizes) ? data.sizes : input.sizes,
   };
+}
+
+/** The "Request changes" form's choices for a video: styles, approved voices, the client's approved scripts. */
+export async function readReviseOptions(jobId: string, signal?: AbortSignal): Promise<ReviseOptions> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos/${encodeURIComponent(jobId)}/revise-options`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    }),
+  );
+  const body = (await response.json().catch(() => null)) as { data?: ReviseOptions; error?: string } | null;
+  if (!response.ok || !body?.data) {
+    throw new CommandCenterError(body?.error ?? `Command Center answered ${response.status}.`, response.status);
+  }
+  return body.data;
+}
+
+/**
+ * Asks for changes on a video: Command Center makes its next version and sends it to the render machine. Answers the
+ * video as the Videos view shows it, its new version queued. Throws Command Center's own words when it refuses.
+ */
+export async function requestRevision(jobId: string, revision: RevisionBody): Promise<PanelVideoJob> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/videos/${encodeURIComponent(jobId)}/revise`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(revision),
+    }),
+  );
+  const body = (await response.json().catch(() => null)) as { data?: { job?: PanelVideoJob }; error?: string } | null;
+  if (!response.ok || !body?.data?.job) {
+    throw new CommandCenterError(body?.error ?? `Command Center answered ${response.status}.`, response.status);
+  }
+  return body.data.job;
 }
 
 /** A manager's answer on a finished video; answers the job as the Videos view shows it. */

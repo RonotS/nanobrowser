@@ -681,6 +681,48 @@ describe('ad videos and the Videos view', () => {
     expect(error.status).toBe(429);
   });
 
+  it('reads the revision choices and asks for changes, with the token in the header only', async () => {
+    stubChrome({ 'kai.commandCenter': connection() });
+    const sent: Array<{ url: string; method: string; body: unknown; auth: string | null }> = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      sent.push({
+        url: String(url),
+        method: init.method ?? 'GET',
+        body: init.body ? JSON.parse(String(init.body)) : null,
+        auth: new Headers(init.headers).get('Authorization'),
+      });
+      return String(url).endsWith('/revise-options')
+        ? Response.json({
+            data: {
+              styles: [{ name: 'pop', description: 'x' }],
+              voices: [],
+              scripts: [],
+              scriptsProblem: null,
+              current: { style: 'pop', voice: 'John' },
+            },
+          })
+        : Response.json({ data: { job: { id: 'cjob2', rootId: 'cjob1', version: 2, status: 'queued' } } });
+    });
+    const { readReviseOptions, requestRevision } = await import('../command-center');
+    expect((await readReviseOptions('cjob1')).current).toEqual({ style: 'pop', voice: 'John' });
+    expect(await requestRevision('cjob1', { note: 'Captions are too small', style: 'karaoke' })).toMatchObject({
+      id: 'cjob2',
+      version: 2,
+    });
+    expect(sent.map(s => [s.method, s.url])).toEqual([
+      ['GET', `${BASE}/api/ai-browser/videos/cjob1/revise-options`],
+      ['POST', `${BASE}/api/ai-browser/videos/cjob1/revise`],
+    ]);
+    expect(sent[1].body).toEqual({ note: 'Captions are too small', style: 'karaoke' });
+    expect(sent.every(s => s.auth === 'Bearer ks_oauth_at_old')).toBe(true);
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ error: 'There is a newer version of this video: ask for changes on that one.' }, { status: 409 }),
+    );
+    const error = await requestRevision('cjob1', { note: 'Again' }).catch(e => e);
+    expect(error.message).toBe('There is a newer version of this video: ask for changes on that one.');
+    expect(error.status).toBe(409);
+  });
+
   it("sends a manager's review to the job's own address", async () => {
     stubChrome({ 'kai.commandCenter': connection() });
     let sent: { url: string; body: unknown } | null = null;
