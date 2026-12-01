@@ -26,13 +26,23 @@ import {
   commandCenterStorage,
   freshBrief,
   NO_EXTRAS,
+  readAdVideoGuide,
   readVideoOptions,
   refreshKnowledge,
   requestAdVideo,
   saveChatToCommandCenter,
 } from '@src/store/command-center';
 import type { CommandCenterConnection, VideoOptions } from '@src/store/command-center';
-import { adVideoAgentTools, RENDER_AD_VIDEO, runRenderAdVideo } from '@src/agent/ad-video';
+import {
+  AD_VIDEO_GUIDE,
+  adVideoAgentTools,
+  adVideoPrompt,
+  newAdVideoBatch,
+  RENDER_AD_VIDEO,
+  runAdVideoGuide,
+  runRenderAdVideo,
+} from '@src/agent/ad-video';
+import type { AdVideoBatch } from '@src/agent/ad-video';
 import { historyTranscript } from '@src/agent/history';
 import { CLOSED_PANEL_GRACE_MS, inHistory, savedToCommandCenter, temporaryToDrop } from './temporary';
 import { commandCenterBaseUrl } from '@src/store/command-center-providers';
@@ -130,6 +140,11 @@ export class RunManager {
    * Read again after five minutes, and after half a minute when the read failed.
    */
   #videoOptions = new Map<string, { at: number; ttl: number; value: VideoOptions | null }>();
+  /**
+   * The ad videos each conversation's current request has sent, and the refusal that stopped it: a new request (a
+   * new run, not a resumed one) starts empty.
+   */
+  #adVideoBatches = new Map<string, AdVideoBatch>();
   #records = new Map<string, RunRecord>();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
@@ -1081,6 +1096,7 @@ export class RunManager {
       return this.#generateMedia(conversationId, call, signal);
     }
     if (call.toolName === RENDER_AD_VIDEO) return this.#renderAdVideo(conversationId, call, signal, wrap);
+    if (call.toolName === AD_VIDEO_GUIDE) return this.#adVideoGuide(call, signal, wrap);
     if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
     const args = (call.input ?? {}) as Record<string, unknown>;
     const check = checkSave(args);
@@ -1501,6 +1517,32 @@ export class RunManager {
         )) === 'approve',
       send: request => requestAdVideo(request, signal),
       wrap: text => wrap(text, { site: 'Command Center' }),
+      batch: this.#adVideoBatch(conversationId),
+    });
+  }
+
+  #adVideoBatch(conversationId: string): AdVideoBatch {
+    let batch = this.#adVideoBatches.get(conversationId);
+    if (!batch) this.#adVideoBatches.set(conversationId, (batch = newAdVideoBatch()));
+    return batch;
+  }
+
+  /**
+   * `ad_video_guide`: reads from Command Center what to know before asking for an ad video (a client's approved
+   * scripts, rules, styles, voices and design), or the newest clients. It only reads. Command Center's words reach the
+   * model as company data.
+   */
+  async #adVideoGuide(
+    call: ToolCallRequest,
+    signal: AbortSignal,
+    wrap: (text: string, source: { site: string }) => string,
+  ): Promise<{ text: string; isError: boolean }> {
+    const connection = await commandCenterStorage.get();
+    if (!connection) return { text: 'error: the user is not signed in to Command Center.', isError: true };
+    return runAdVideoGuide(call.input, {
+      options: await this.#videoOptionsFor(connection),
+      read: query => readAdVideoGuide(query, signal),
+      wrap: text => wrap(text, { site: 'Command Center' }),
     });
   }
 
@@ -1509,17 +1551,20 @@ export class RunManager {
     const connection = await commandCenterStorage.get();
     if (!connection) return { agentTools: [], prompt: '' };
     const tools = allCommandCenterTools(connection);
+    const videoOptions = await this.#videoOptionsFor(connection);
+    const adVideoTools = adVideoAgentTools(videoOptions);
+    const prompt = commandCenterPrompt(
+      tools,
+      { name: connection.user.name, role: connection.user.role },
+      connection.knowledge?.brief,
+    );
     return {
       agentTools: [
         ...commandCenterAgentTools(tools),
         ...mediaAgentTools(connection.extras?.media ?? NO_EXTRAS.media),
-        ...adVideoAgentTools(await this.#videoOptionsFor(connection)),
+        ...adVideoTools,
       ],
-      prompt: commandCenterPrompt(
-        tools,
-        { name: connection.user.name, role: connection.user.role },
-        connection.knowledge?.brief,
-      ),
+      prompt: adVideoTools.length && videoOptions ? `${prompt}\n\n${adVideoPrompt(videoOptions)}` : prompt,
     };
   }
 
@@ -1714,6 +1759,8 @@ export class RunManager {
    * awaits, so a choice made while the run starts applies to the next run.
    */
   #launch(conversationId: string, restore?: RunRecord, pair?: LivePair): void {
+    // A new request starts a new ad video batch; a run resumed after a hand-over keeps its own.
+    if (!restore) this.#adVideoBatches.delete(conversationId);
     const starting = pair ? Promise.resolve(pair) : livePair(conversationId);
     starting.catch(() => undefined);
     const controller = new AbortController();
