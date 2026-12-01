@@ -24,6 +24,7 @@ import {
   callCommandCenterTool,
   commandCenterFetch,
   commandCenterStorage,
+  freshBrief,
   NO_EXTRAS,
   refreshKnowledge,
   saveChatToCommandCenter,
@@ -529,6 +530,9 @@ export class RunManager {
   async handle(connection: PanelConnection, command: PanelCommand): Promise<void> {
     switch (command.type) {
       case 'subscribe':
+        // A panel opened: the brief is read again when it is old, so a chat or a voice call started from it has what
+        // Command Center learned since (not waited for).
+        void freshBrief();
         return this.#subscribe(connection, command.tabId, command.conversationId, command.sinceSeq);
       case 'send':
         return this.#send(connection, command);
@@ -867,6 +871,8 @@ export class RunManager {
       if (conversation && !(await this.#takeUp(connection, conversation.id))) return;
     }
     if (!conversation) {
+      // A new conversation starts from a fresh brief (a short wait at most): the lessons from earlier chats are in it.
+      await freshBrief();
       conversation = await createConversation({
         mode: command.mode,
         tabs: [command.tabId],

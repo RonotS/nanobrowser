@@ -350,6 +350,55 @@ describe("Bash AI's own tools and the brief", () => {
   });
 });
 
+describe('a fresh brief when a conversation starts', () => {
+  const knowledge = (at: string) => ({ brief: 'old brief', tools: [], at });
+  const briefFetch = (calls: string[], delayMs = 0) => async (url: string) => {
+    calls.push(String(url).replace(BASE, ''));
+    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+    return Response.json({ brief: 'new brief with what was learned', tools: [], at: new Date().toISOString() });
+  };
+
+  it('reads the brief again when the saved one is older than ten minutes', async () => {
+    const data = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 11 * 60_000).toISOString()) }) });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', briefFetch(calls));
+    const { freshBrief } = await import('../command-center');
+    await freshBrief();
+    expect(calls).toEqual(['/api/ai-browser/knowledge']);
+    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('new brief with what was learned');
+  });
+
+  it('asks nothing when the brief is recent, or when nobody is signed in', async () => {
+    stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 2 * 60_000).toISOString()) }) });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', briefFetch(calls));
+    const { freshBrief } = await import('../command-center');
+    await freshBrief();
+    stubChrome({});
+    await freshBrief();
+    expect(calls).toEqual([]);
+  });
+
+  it('never holds a first message longer than its wait, and keeps the old brief when the read fails', async () => {
+    const data = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }) });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', briefFetch(calls, 300));
+    const { freshBrief } = await import('../command-center');
+    const started = Date.now();
+    await freshBrief(10 * 60_000, 40);
+    expect(Date.now() - started).toBeLessThan(250);
+    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('old brief');
+    // The slow read still lands, for the next message.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect((data['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('new brief with what was learned');
+
+    vi.stubGlobal('fetch', async () => new Response('down', { status: 500 }));
+    const failing = stubChrome({ 'kai.commandCenter': connection({ knowledge: knowledge(new Date(Date.now() - 60 * 60_000).toISOString()) }) });
+    await expect(freshBrief()).resolves.toBeUndefined();
+    expect((failing['kai.commandCenter'] as { knowledge: { brief: string } }).knowledge.brief).toBe('old brief');
+  });
+});
+
 describe('view as (a developer sees Bash AI as another member)', () => {
   const VIEWED = { id: 'm2', name: 'Zach', role: 'csm' };
   const headerOf = (init?: RequestInit) => new Headers(init?.headers).get('X-Bash-AI-View-As');

@@ -701,6 +701,25 @@ export async function refreshKnowledge(): Promise<void> {
   if (latest && latest.url === connection.url) await commandCenterStorage.set({ ...latest, knowledge });
 }
 
+/** How old the company brief may be when a conversation starts. */
+export const FRESH_BRIEF_MS = 10 * 60_000;
+
+/**
+ * Reads the company brief again when the saved copy is older than ten minutes: when the panel opens and when a
+ * conversation starts, so what Command Center learned from the person's earlier chats (the brief's "What Bash AI
+ * has learned") is in the new one's prompt. Before this a brief was up to six hours old, and a correction made in
+ * the morning could be missing all afternoon. It never waits longer than `waitMs`: a slow read finishes on its own
+ * and the next message has it. A failure keeps the brief there was.
+ */
+export async function freshBrief(maxAgeMs = FRESH_BRIEF_MS, waitMs = 2_500): Promise<void> {
+  const connection = await commandCenterStorage.get();
+  if (!connection) return;
+  const at = Date.parse(connection.knowledge?.at ?? '');
+  if (connection.knowledge && Number.isFinite(at) && Date.now() - at < maxAgeMs) return;
+  const read = refreshKnowledge().catch(error => console.warn('[command-center] brief not refreshed', error));
+  await Promise.race([read, new Promise<void>(resolve => setTimeout(resolve, waitMs))]);
+}
+
 /**
  * Re-reads what Command Center offers (models, tools, the company brief) when the saved copy has no brief or is more
  * than six hours old: a worker start picks up a new brief without waiting for the token's renewal.
