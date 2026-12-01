@@ -2,7 +2,8 @@
 // Each write is awaited until its transaction completes, so an entry the caller was told about is on disk (the intent
 // record before a mutation relies on this).
 import { db } from './db';
-import type { Conversation, Entry, EntryBody, PermissionMode, RunRecord, StoredBlob } from './types';
+import { isTopicChat } from './conversation-topic';
+import type { Conversation, ConversationTopic, Entry, EntryBody, PermissionMode, RunRecord, StoredBlob } from './types';
 
 export const TITLE_LENGTH = 60;
 
@@ -38,6 +39,8 @@ export async function createConversation(init: {
   tabs?: number[];
   /** A temporary chat (see Conversation.temporary). */
   temporary?: boolean;
+  /** What the panel opened it for (see Conversation.topic). */
+  topic?: ConversationTopic;
 }): Promise<Conversation> {
   const at = now();
   const conversation: Conversation = {
@@ -50,6 +53,7 @@ export async function createConversation(init: {
     tabs: init.tabs ?? [],
     status: 'idle',
     ...(init.temporary ? { temporary: true } : {}),
+    ...(init.topic ? { topic: init.topic } : {}),
   };
   await (await db()).put('conversations', conversation);
   return conversation;
@@ -57,6 +61,11 @@ export async function createConversation(init: {
 
 export async function getConversation(id: string): Promise<Conversation | undefined> {
   return (await db()).get('conversations', id);
+}
+
+/** The newest chat opened for this topic (the same video's revision chat), or undefined. */
+export async function findTopicConversation(topic: ConversationTopic): Promise<Conversation | undefined> {
+  return (await listConversations()).find(c => isTopicChat(c, topic));
 }
 
 /** Newest first. A query matches the title, case-insensitively. */

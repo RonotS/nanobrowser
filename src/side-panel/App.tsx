@@ -54,7 +54,7 @@ import {
   signInToCommandCenter,
   viewAsNoticeStorage,
 } from '@src/store/command-center';
-import type { PanelPrepCall, PanelView } from '@src/store/command-center';
+import type { PanelPrepCall, PanelVideoJob, PanelView } from '@src/store/command-center';
 import { commandCenterBaseUrl } from '@src/store/command-center-providers';
 import type { TranscriptionSpec } from '@src/llm/transcribe';
 import { createModel } from '@src/llm/providers';
@@ -67,7 +67,7 @@ import { meetingStorage } from '@src/store/meeting-bot';
 import { notesStorage } from '@src/store/meeting-notes';
 import type { RailView } from './PanelRail';
 import { SideView } from './SideView';
-import { clock, prepDetails } from './side-view';
+import { clock, prepDetails, revisionSeed, revisionTopic } from './side-view';
 import type { SideAsk } from './side-view';
 import type { VoiceTopic } from './VoiceBar';
 
@@ -184,6 +184,8 @@ export function App() {
   /** Tabs picked with @ before the conversation exists; shared with the first message. */
   const [pendingTabs, setPendingTabs] = useState<Array<{ tabId: number; title: string }>>([]);
   const [confirmNewChat, setConfirmNewChat] = useState(false);
+  /** The video whose revision chat waits for the "new chat while a task works" confirmation. */
+  const [pendingRevision, setPendingRevision] = useState<PanelVideoJob | null>(null);
   /** The next chat is a temporary one (before its first message; after it, the conversation says so). */
   const [temporaryDraft, setTemporaryDraft] = useState(false);
   /** Text to put back into the composer: queued messages returned on Stop, or one taken back to edit. */
@@ -404,6 +406,7 @@ export function App() {
       return;
     }
     setConfirmNewChat(false);
+    setPendingRevision(null);
     setDraftMode(null);
     setDraftPair(null);
     setPendingTabs([]);
@@ -537,6 +540,39 @@ export function App() {
         .catch(error => console.warn('[side] the tab did not open', error));
     }
     setView('chat');
+  };
+  /**
+   * "Request changes" on an ad video (2026-12-01): a chat about that video's revision. Its first message carries the
+   * video's details (revisionDetails) and its topic, so the worker names it "Revision: <client> v<n>" and the same video
+   * finds the same chat again instead of a second one. While a task works here it asks first, like New chat.
+   */
+  const reviseFromSide = (job: PanelVideoJob, confirmed = false) => {
+    if (!client || !model) return;
+    setView('chat');
+    if (active && !confirmed) {
+      setPendingRevision(job);
+      setConfirmNewChat(true);
+      return;
+    }
+    setConfirmNewChat(false);
+    setPendingRevision(null);
+    setDraftMode(null);
+    setDraftPair(null);
+    setPendingTabs([]);
+    setQuotes([]);
+    setTemporaryDraft(false);
+    startRun({
+      type: 'send',
+      tabId: client.tabId,
+      conversationId: null,
+      text: revisionSeed(job),
+      attachments: [],
+      context: [],
+      mode,
+      model,
+      reasoning,
+      topic: revisionTopic(job),
+    });
   };
   // Talk it through on a meeting: the voice call opens (or the one going on hears it) with the call's brief.
   const talkFromSide = (call: PanelPrepCall) => {
@@ -677,16 +713,26 @@ export function App() {
               view={view}
               onAsk={askFromSide}
               onTalk={talkFromSide}
+              onRevise={job => reviseFromSide(job)}
             />
           ) : null}
           <div className={view === 'chat' ? 'contents' : 'hidden'}>
             {confirmNewChat ? (
               <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
                 <span className="flex-1">{t('panel.newChatRunning')}</span>
-                <button type="button" className="underline" onClick={() => newChat(true)}>
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => (pendingRevision ? reviseFromSide(pendingRevision, true) : newChat(true))}>
                   {t('panel.newChatConfirm')}
                 </button>
-                <button type="button" className="underline" onClick={() => setConfirmNewChat(false)}>
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    setConfirmNewChat(false);
+                    setPendingRevision(null);
+                  }}>
                   {t('common.cancel')}
                 </button>
               </div>

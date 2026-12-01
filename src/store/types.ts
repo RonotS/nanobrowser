@@ -177,6 +177,22 @@ export interface Conversation {
    * and deleted with everything it holds once no panel shows it and nothing runs in it (src/extension/temporary.ts).
    */
   temporary?: boolean;
+  /** What the panel opened this chat for, when it was one thing (a video's revision chat). */
+  topic?: ConversationTopic;
+}
+
+/**
+ * A chat the panel opened for one thing (2026-12-01): "Request changes" on an ad video opens a chat about that video's
+ * revision. The same video finds the same chat again (by rootId); the client and version name it in Recent tasks.
+ */
+export interface ConversationTopic {
+  kind: 'video-revision';
+  /** The version the chat was opened on. */
+  jobId: string;
+  /** The video, whatever its version: its first version's id. */
+  rootId: string;
+  client?: string;
+  version?: number;
 }
 
 export interface QueuedMessage {

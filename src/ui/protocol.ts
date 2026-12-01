@@ -3,6 +3,7 @@
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import type {
   Conversation,
+  ConversationTopic,
   LivePair,
   ModelRef,
   PermissionMode,
@@ -44,6 +45,11 @@ export type PanelCommand =
       shortcut?: true;
       /** The first message of a temporary chat: the conversation it starts is never saved (Conversation.temporary). */
       temporary?: true;
+      /**
+       * The first message of a chat the panel opens for one thing (a video's revision chat, Conversation.topic). With no
+       * conversationId, the chat already opened for the same topic is taken up instead of a new one.
+       */
+      topic?: ConversationTopic;
     }
   | {
       type: 'queue';

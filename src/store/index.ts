@@ -1,6 +1,7 @@
 // IndexedDB schema and stores, settings and keys.
 export * from './types';
 export * from './conversations';
+export * from './conversation-topic';
 export * from './settings';
 export { createStorage } from './storage';
 export type { Storage } from './storage';
