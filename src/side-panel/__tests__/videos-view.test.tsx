@@ -14,7 +14,7 @@ import {
   sizeLabel,
   videoSections,
 } from '../side-view';
-import { Videos } from '../SideView';
+import { VideoThumb, Videos, stillOf } from '../SideView';
 import { PanelRail } from '../PanelRail';
 import type { PanelVideoJob, PanelVideos } from '@src/store/command-center';
 
@@ -81,10 +81,14 @@ describe('the Videos view helpers', () => {
 });
 
 describe('the Videos view', () => {
-  it('shows a finished video inline with a link per size, and its status', () => {
+  it('shows a finished video as a small picture with a link per size and its status, the player closed', () => {
     const html = render(data([job()]));
-    expect(html).toContain('src="https://cdn.example.com/a.mp4"');
-    expect(html).toMatch(/<video[^>]*controls/);
+    expect(html).toContain('src="https://cdn.example.com/a.mp4#t=0.5"');
+    expect(html).toContain('data-video-thumb');
+    expect(html).toContain('aria-label="Play"');
+    // The full player opens only when the picture is pressed, so many cards fit at once.
+    expect(html).not.toMatch(/<video[^>]*controls/);
+    expect(html).not.toContain('data-video-player');
     expect(html).toContain('data-video-file="9x16"');
     expect(html).toContain('data-video-file="1x1"');
     expect(html).toContain('Open 9:16');
@@ -106,7 +110,7 @@ describe('the Videos view', () => {
     const drive = 'https://drive.google.com/file/d/1c-VEu19eJtzgbgtgtAaJcHYtzx2m1bpp/preview';
     const play = 'https://cc.example/api/video-file/j1/9x16?exp=1764590400&sig=ab';
     const html = render(data([job({ files: [{ size: '9x16', url: drive, play }] })]));
-    expect(html).toContain(`src="${play.replace(/&/g, '&amp;')}"`);
+    expect(html).toContain(`src="${play.replace(/&/g, '&amp;')}#t=0.5"`);
     expect(html).not.toContain(`src="${drive}"`);
     expect(html).toContain('data-video-file="9x16"');
     expect(playableFiles(job({ files: [{ size: '9x16', url: drive, play }] }))).toEqual([
@@ -122,6 +126,32 @@ describe('the Videos view', () => {
     ).toBeNull();
     // An older Command Center sends no play link: the url plays, as before.
     expect(playableFiles(job())[0].play).toBe('https://cdn.example.com/a.mp4');
+  });
+
+  it('pictures a video by its first frame, and the picture opens and closes the player', () => {
+    const toggle = () => undefined;
+    const closed = renderToStaticMarkup(
+      <VideoThumb src="https://cdn.example.com/a.mp4" open={false} onToggle={toggle} />,
+    );
+    expect(closed).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-label="Play"/);
+    expect(closed).toMatch(/<video[^>]*src="https:\/\/cdn.example.com\/a.mp4#t=0.5"/);
+    expect(closed).toMatch(/<video[^>]*muted/);
+    expect(closed).not.toMatch(/<video[^>]*controls/);
+    const opened = renderToStaticMarkup(<VideoThumb src="https://cdn.example.com/a.mp4" open onToggle={toggle} />);
+    expect(opened).toMatch(/aria-expanded="true"[^>]*aria-label="Close player"/);
+    // Half a second in (ads often open on black); the signed link's query is kept, and #t never reaches the server.
+    expect(stillOf('https://cc.example/api/video-file/j1/9x16?exp=1&sig=ab')).toBe(
+      'https://cc.example/api/video-file/j1/9x16?exp=1&sig=ab#t=0.5',
+    );
+    // Nothing to watch yet: an empty frame, pulsing while the video is made, and no button.
+    const making = renderToStaticMarkup(<VideoThumb src={null} open={false} onToggle={toggle} working />);
+    expect(making).toContain('data-video-thumb="empty"');
+    expect(making).toContain('animate-pulse');
+    expect(making).not.toContain('<button');
+    expect(making).not.toContain('<video');
+    expect(renderToStaticMarkup(<VideoThumb src={null} open={false} onToggle={toggle} />)).not.toContain(
+      'animate-pulse',
+    );
   });
 
   it('never plays a link that is not https', () => {

@@ -18,7 +18,7 @@ import type {
 } from '@src/store/command-center';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
-import { ChevronIcon, MicIcon, RestartIcon, SpinnerIcon } from '@src/ui/icons';
+import { ChevronIcon, CloseIcon, MicIcon, PlayIcon, RestartIcon, SpinnerIcon } from '@src/ui/icons';
 import { Markdown } from './Markdown';
 import {
   askedLabel,
@@ -964,6 +964,7 @@ function VideoJob({
 }) {
   const [busy, setBusy] = useState(false);
   const [revising, setRevising] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const files = playableFiles(job);
   const player = files.find(f => f.play);
@@ -991,91 +992,105 @@ function VideoJob({
     .filter(Boolean)
     .join(' · ');
   const button =
-    'rounded-md border border-nb-border/70 px-2 py-1 text-xs transition-colors hover:bg-nb-bg disabled:cursor-not-allowed disabled:opacity-50';
+    'rounded-md border border-nb-border/70 px-2 py-0.5 text-[11px] transition-colors hover:bg-nb-bg disabled:cursor-not-allowed disabled:opacity-50';
   const showApprove = canReview && job.status === 'done';
   const showRevise = revisions ? !!job.canRevise && !revising : canReview && job.status === 'done';
+  const src = player?.play ?? null;
   return (
     <li className="rounded-xl p-2 hover:bg-nb-surface" data-video={job.id}>
-      <span className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-nb-fg">
-          {job.client ?? t('side.videos.noClient')}
-        </span>
-        {(job.version ?? 1) > 1 ? <Badge tone="blue">v{job.version}</Badge> : null}
-        <Badge tone={status.tone}>{t(status.label)}</Badge>
-      </span>
-      <span className="mt-0.5 block truncate text-[11px] text-nb-muted">{meta}</span>
-      {job.status === 'failed' && job.error ? (
-        <p className="mt-1 whitespace-pre-wrap break-words text-xs text-red-500">{job.error}</p>
-      ) : null}
-      {files.length ? (
-        <>
-          {player?.play ? (
-            // The render machine burns the captions into the ad itself; there is no separate caption file to add.
-            // eslint-disable-next-line jsx-a11y/media-has-caption
-            <video
-              src={player.play}
-              controls
-              preload="metadata"
-              className="mt-2 max-h-80 w-full rounded-lg bg-black"
-              data-video-player
-            />
-          ) : null}
-          <span className="mt-1 flex flex-wrap items-center gap-1">
-            {files.map(f => (
-              <button
-                key={f.size}
-                type="button"
-                onClick={() => open(f.url)}
-                data-video-file={f.size}
-                className="rounded-md px-2 py-1 text-[11px] text-nb-accent hover:bg-nb-bg">
-                {t('side.videos.file', { size: sizeLabel(f.size) })}
-              </button>
-            ))}
-            {job.review !== 'none' ? (
-              <Badge tone={job.review === 'approved' ? 'green' : 'amber'}>
-                {t(job.review === 'approved' ? 'side.videos.approved' : 'side.videos.needsChanges')}
-              </Badge>
-            ) : null}
+      <div className="flex gap-2.5">
+        <VideoThumb
+          src={src}
+          open={playing && !!src}
+          onToggle={() => setPlaying(p => !p)}
+          working={job.status === 'queued' || job.status === 'rendering'}
+        />
+        <div className="min-w-0 flex-1">
+          <span className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-nb-fg">
+              {job.client ?? t('side.videos.noClient')}
+            </span>
+            {(job.version ?? 1) > 1 ? <Badge tone="blue">v{job.version}</Badge> : null}
+            <Badge tone={status.tone}>{t(status.label)}</Badge>
           </span>
-        </>
-      ) : null}
-      {showApprove || showRevise ? (
-        <span className="mt-1 flex gap-1">
-          {showApprove ? (
-            <button
-              type="button"
-              disabled={busy || job.review === 'approved'}
-              onClick={() => void decide('approved')}
-              data-video-approve
-              className={button}>
-              {t('side.videos.approve')}
-            </button>
+          <span className="mt-0.5 block truncate text-[11px] text-nb-muted">{meta}</span>
+          {job.status === 'failed' && job.error ? (
+            <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs text-red-500" title={job.error}>
+              {job.error}
+            </p>
           ) : null}
-          {showRevise ? (
-            revisions ? (
-              <>
-                {/* A chat about the change (2026-12-01); the quick form stays for a simple switch. */}
-                {onRevise ? (
-                  <button type="button" onClick={() => onRevise(job)} data-video-request-changes className={button}>
-                    {t('side.videos.requestChanges')}
-                  </button>
-                ) : null}
-                <button type="button" onClick={() => setRevising(true)} data-video-quick-change className={button}>
-                  {t(onRevise ? 'side.videos.quickChange' : 'side.videos.requestChanges')}
+          {files.length ? (
+            <span className="mt-1 flex flex-wrap items-center gap-1">
+              {files.map(f => (
+                <button
+                  key={f.size}
+                  type="button"
+                  onClick={() => open(f.url)}
+                  data-video-file={f.size}
+                  className="rounded-md px-1.5 py-0.5 text-[11px] text-nb-accent hover:bg-nb-bg">
+                  {t('side.videos.file', { size: sizeLabel(f.size) })}
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={busy || job.review === 'needs_changes'}
-                onClick={() => void decide('needs_changes')}
-                data-video-changes
-                className={button}>
-                {t('side.videos.needsChanges')}
-              </button>
-            )
+              ))}
+              {job.review !== 'none' ? (
+                <Badge tone={job.review === 'approved' ? 'green' : 'amber'}>
+                  {t(job.review === 'approved' ? 'side.videos.approved' : 'side.videos.needsChanges')}
+                </Badge>
+              ) : null}
+            </span>
           ) : null}
-        </span>
+          {showApprove || showRevise ? (
+            <span className="mt-1 flex flex-wrap gap-1">
+              {showApprove ? (
+                <button
+                  type="button"
+                  disabled={busy || job.review === 'approved'}
+                  onClick={() => void decide('approved')}
+                  data-video-approve
+                  className={button}>
+                  {t('side.videos.approve')}
+                </button>
+              ) : null}
+              {showRevise ? (
+                revisions ? (
+                  <>
+                    {/* A chat about the change (2026-12-01); the quick form stays for a simple switch. */}
+                    {onRevise ? (
+                      <button type="button" onClick={() => onRevise(job)} data-video-request-changes className={button}>
+                        {t('side.videos.requestChanges')}
+                      </button>
+                    ) : null}
+                    <button type="button" onClick={() => setRevising(true)} data-video-quick-change className={button}>
+                      {t(onRevise ? 'side.videos.quickChange' : 'side.videos.requestChanges')}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || job.review === 'needs_changes'}
+                    onClick={() => void decide('needs_changes')}
+                    data-video-changes
+                    className={button}>
+                    {t('side.videos.needsChanges')}
+                  </button>
+                )
+              ) : null}
+            </span>
+          ) : null}
+          <RevisionLog job={job} />
+        </div>
+      </div>
+      {playing && src ? (
+        // Opened from the picture: the full player under the card, playing. The render machine burns the captions into
+        // the ad itself; there is no separate caption file to add.
+        // eslint-disable-next-line jsx-a11y/media-has-caption
+        <video
+          src={src}
+          controls
+          autoPlay
+          preload="metadata"
+          className="mt-2 max-h-80 w-full rounded-lg bg-black"
+          data-video-player
+        />
       ) : null}
       {revising ? (
         <RevisionForm
@@ -1087,12 +1102,71 @@ function VideoJob({
           }}
         />
       ) : null}
-      <RevisionLog job={job} />
       {failure ? (
         <p role="alert" className="mt-1 text-xs text-red-500">
           {failure}
         </p>
       ) : null}
     </li>
+  );
+}
+
+/**
+ * The link the card's picture shows: the video half a second in, since an ad often opens on a black frame. The
+ * `#t=` part never reaches the server, so a signed link stays valid.
+ */
+export function stillOf(src: string): string {
+  const url = new URL(src);
+  url.hash = 't=0.5';
+  return url.toString();
+}
+
+/**
+ * The card's small picture (exported for its tests): the video's first frame with a play mark. Pressing it opens the
+ * full player under the card, and closes it again (Aaron 2026-12-01: the cards were so tall only one fit). With nothing
+ * to watch yet it is an empty frame, which pulses while the video is being made.
+ */
+export function VideoThumb({
+  src,
+  open: isOpen,
+  onToggle,
+  working = false,
+}: {
+  src: string | null;
+  open: boolean;
+  onToggle: () => void;
+  working?: boolean;
+}) {
+  if (!src) {
+    return (
+      <span
+        aria-hidden
+        className={`min-h-10 w-10 shrink-0 self-stretch rounded-md bg-nb-bg/70 ${working ? 'animate-pulse' : ''}`}
+        data-video-thumb="empty"
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={isOpen}
+      aria-label={t(isOpen ? 'side.videos.closePlayer' : 'side.videos.play')}
+      className={`group relative h-[71px] w-10 shrink-0 overflow-hidden rounded-md bg-black focus:outline-none focus-visible:ring-1 focus-visible:ring-nb-accent ${isOpen ? 'ring-1 ring-nb-accent' : ''}`}
+      data-video-thumb>
+      {/* A still: muted, no controls, never focused; the button carries the label. */}
+      <video
+        src={stillOf(src)}
+        muted
+        playsInline
+        preload="metadata"
+        tabIndex={-1}
+        aria-hidden
+        className="pointer-events-none h-full w-full object-cover"
+      />
+      <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white transition-colors group-hover:bg-black/45">
+        {isOpen ? <CloseIcon size={14} /> : <PlayIcon size={14} />}
+      </span>
+    </button>
   );
 }
