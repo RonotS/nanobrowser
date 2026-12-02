@@ -4,8 +4,10 @@
 // Nothing is read or passed on until the notes script in the extension's world says start (Take notes), and nothing
 // Meet sends or receives is changed. The two worlds talk with DOM events on `document`:
 //   extension -> page  kai-meet-feed:ext   { type: 'hello' | 'start' | 'stop' } | { type: 'send', label, buf }
-//   page -> extension  kai-meet-feed:page  { type: 'hooked' } | { type: 'open' | 'close', label }
+//   page -> extension  kai-meet-feed:page  { type: 'hooked' } | { type: 'open' | 'close', label, n }
 //                                          | { type: 'msg', label, dir: 'in' | 'out', buf }
+// `n` numbers each channel: Meet can open a new caption channel mid-call (Dec 1: the feed went quiet for 11 minutes
+// right after a third person joined), and the old one's close must not be taken for the new one's.
 // Learned from CallScribe's src/page/meet-channels.js (MIT, read Nov 27 2026).
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
@@ -25,7 +27,8 @@ export default defineContentScript({
     if (!PC?.prototype.createDataChannel || !DC) return;
     const nativeSend = DC.prototype.send;
     const channels = new Map<string, RTCDataChannel>();
-    const tapped = new WeakSet<RTCDataChannel>();
+    const tapped = new WeakMap<RTCDataChannel, number>();
+    let count = 0;
     const watched = new WeakSet<RTCPeerConnection>();
     let active = false;
 
@@ -44,18 +47,19 @@ export default defineContentScript({
     const tap = (ch: RTCDataChannel) => {
       const label = ch.label;
       if (!LABELS.has(label) || tapped.has(ch)) return;
-      tapped.add(ch);
+      const n = ++count;
+      tapped.set(ch, n);
       channels.set(label, ch);
       ch.addEventListener('message', e => {
         if (e.isTrusted) forward(label, 'in', e.data);
       });
       ch.addEventListener('open', () => {
         channels.set(label, ch);
-        toExtension({ type: 'open', label });
+        toExtension({ type: 'open', label, n });
       });
       ch.addEventListener('close', () => {
         if (channels.get(label) === ch) channels.delete(label);
-        toExtension({ type: 'close', label });
+        toExtension({ type: 'close', label, n });
       });
       // Meet's own requests (its CC button) pass through here unchanged; the notes script watches them.
       ch.send = function (this: RTCDataChannel, data: never) {
@@ -66,7 +70,7 @@ export default defineContentScript({
         }
         return nativeSend.call(this, data);
       };
-      if (ch.readyState === 'open') toExtension({ type: 'open', label });
+      if (ch.readyState === 'open') toExtension({ type: 'open', label, n });
     };
 
     const create = PC.prototype.createDataChannel;
@@ -92,7 +96,8 @@ export default defineContentScript({
       if (!m || typeof m !== 'object') return;
       if (m.type === 'hello') {
         toExtension({ type: 'hooked' });
-        for (const [label, ch] of channels) if (ch.readyState === 'open') toExtension({ type: 'open', label });
+        for (const [label, ch] of channels)
+          if (ch.readyState === 'open') toExtension({ type: 'open', label, n: tapped.get(ch) });
       } else if (m.type === 'start') active = true;
       else if (m.type === 'stop') active = false;
       else if (m.type === 'send' && m.label && LABELS.has(m.label) && m.buf instanceof ArrayBuffer) {

@@ -31,6 +31,11 @@ export type VoiceState = 'connecting' | 'listening' | 'thinking' | 'speaking' | 
 export interface VoiceLine {
   who: 'you' | 'ai';
   text: string;
+  /**
+   * The provider's id for the person's words. Grok sends a sentence again each time it grows, under one id (Aaron's
+   * Dec 1 call was saved with one sentence 30 times); a line with the id of one already kept replaces it.
+   */
+  id?: string;
 }
 
 export interface VoiceAgentOptions {
@@ -93,6 +98,7 @@ interface ServerEvent {
   type: string;
   delta?: string;
   transcript?: string;
+  item_id?: string;
   call_id?: string;
   name?: string;
   arguments?: string;
@@ -275,7 +281,12 @@ export class VoiceAgent {
         if (event.transcript?.trim()) this.options.onLine({ who: 'ai', text: event.transcript.trim() });
         return;
       case 'you-said':
-        if (event.transcript?.trim()) this.options.onLine({ who: 'you', text: event.transcript.trim() });
+        if (event.transcript?.trim())
+          this.options.onLine({
+            who: 'you',
+            text: event.transcript.trim(),
+            ...(event.item_id ? { id: event.item_id } : {}),
+          });
         return;
       case 'barge-in':
         // The person talks over the answer: stop playing it at once.

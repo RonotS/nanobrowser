@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   addSoundLine,
   applyFeed,
-  fitsTurn,
   foldTurn,
   keepTurn,
   meetTitle,
@@ -11,8 +10,11 @@ import {
   notesText,
   speakerBlocks,
   turnsToPolish,
+  usableTurnText,
 } from '../meeting-notes';
 import type { NotesSession } from '../meeting-notes';
+import { TRANSCRIBE_HINT } from '../meeting-notes';
+import { languageOptions } from '@src/llm/transcribe';
 
 const at = new Date('2026-11-27T13:10:00Z');
 
@@ -43,7 +45,9 @@ describe('the notes transcript', () => {
   it('the named transcript for a question, and the meeting title from the tab', () => {
     const lines = applyFeed([], [{ id: '1', speaker: 'Zach Kostic', text: 'Bash AI, what is next?', final: true }], at);
     expect(notesText(lines)).toBe('[7:10 AM] Zach Kostic: Bash AI, what is next?');
-    expect(notesQuote({ title: 'Tech sync', startedAt: at.toISOString() }, lines)).toContain('with who said each line');
+    expect(notesQuote({ title: 'Tech sync', startedAt: at.toISOString() }, lines)).toContain(
+      'who said each line from Meet, the words transcribed from the call',
+    );
     expect(meetTitle('Meet - hew-arks-weu', 'https://meet.google.com/hew-arks-weu')).toBe('hew-arks-weu');
     expect(meetTitle('Weekly sync - Google Meet', 'x')).toBe('Weekly sync');
   });
@@ -165,12 +169,38 @@ describe("speaker turns, transcribed again from the call's sound", () => {
     ).toEqual(['f:1', 'f:2']);
   });
 
-  it("OpenAI's words must fit what Meet heard: shared words, or a similar length", () => {
-    expect(fitsTurn('Function.', 'I need an indicator on the call function')).toBe(true);
-    expect(fitsTurn('My favorite some issues', 'Maybe a red dot flashing')).toBe(true);
-    expect(fitsTurn('Nice.', 'Thank you.')).toBe(false);
-    expect(fitsTurn('we should move the call to three tomorrow', '')).toBe(false);
-    expect(fitsTurn('we should move the call to three tomorrow', 'Thank you.')).toBe(false);
+  it('asks OpenAI for the words in whatever language was spoken, with no names to make up (Dec 1)', () => {
+    expect(languageOptions('openai', undefined, TRANSCRIBE_HINT)).toEqual({
+      openai: { responseFormat: 'json', timestampGranularities: [], prompt: TRANSCRIBE_HINT },
+    });
+    expect(TRANSCRIBE_HINT).toMatch(/English, Tagalog, Cebuano \(Bisaya\) and Spanish/);
+    expect(TRANSCRIBE_HINT).not.toMatch(/Aaron|Zach|Bashir|Marlon|Mario/);
+  });
+
+  it("uses OpenAI's words whatever Meet heard, in any language, unless they can't be the speech", () => {
+    expect(usableTurnText('Function.', 'I need an indicator on the call function', 4)).toBe(true);
+    // Dec 1: Meet's English captions of Bisaya speech, and what was said. Nothing in common, and that's fine now.
+    expect(usableTurnText('I think NASA called don’t get disgusting.', 'Murag wala pa siya na-okay, sir.', 3)).toBe(
+      true,
+    );
+    expect(usableTurnText('Can hacer abuelacer', 'Kaila ka sa naa karon sa call?', 3)).toBe(true);
+    // Nothing, or more words than anyone says in the slice of sound.
+    expect(usableTurnText('we should move the call to three tomorrow', '', 4)).toBe(false);
+    expect(
+      usableTurnText('Yes, sir.', 'one two three four five six seven eight nine ten eleven twelve thirteen', 2),
+    ).toBe(false);
+    // "Thank you." for near-silence, unless that's what Meet heard too.
+    expect(usableTurnText('Nice.', 'Thank you.', 3)).toBe(false);
+    expect(usableTurnText('we should move the call to three tomorrow', 'Thanks for watching!', 4)).toBe(false);
+    expect(usableTurnText('Thank you, sir.', 'Thank you', 2)).toBe(false);
+    expect(usableTurnText('Thank you.', 'Thank you.', 2)).toBe(true);
+    // Spanish: spoken words are used; the model's Spanish filler for silence is not.
+    expect(usableTurnText('Hola, sir.', 'Hola, ¿cómo están? Ya terminé la página.', 4)).toBe(true);
+    expect(usableTurnText('Okay, sir.', 'Gracias.', 2)).toBe(false);
+    expect(usableTurnText('Yes.', 'Subtítulos realizados por la comunidad de Amara.org', 3)).toBe(false);
+    expect(usableTurnText('Gracias, sir.', 'Gracias, sir.', 2)).toBe(true);
+    // The hint read back.
+    expect(usableTurnText('Okay.', 'Write every word in the language it was said; never translate.', 8)).toBe(false);
   });
 
   it("one block per speaker's turn on screen", () => {

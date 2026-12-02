@@ -9,6 +9,8 @@ export interface VoiceRecordLine {
   who: 'you' | 'ai' | 'task';
   text: string;
   at: string;
+  /** The provider's id for the person's words (VoiceLine.id): a newer copy of the same words replaces the line. */
+  id?: string;
 }
 
 export interface VoiceRecord {
@@ -17,6 +19,26 @@ export interface VoiceRecord {
   /** The voice model's name, as the history shows it beside an answer. */
   model: string;
   lines: VoiceRecordLine[];
+}
+
+/**
+ * Adds a line, or puts it in the place of an earlier copy of the same words: the same id from the provider, or, when
+ * the provider gives no ids, the person's last line that this one only carries further (Grok repeats a sentence as it
+ * grows). A replaced line keeps when it was first heard. Used for the saved call and the lines on screen.
+ */
+export function withLine<T extends { who: string; text: string; id?: string; at?: string }>(lines: T[], line: T): T[] {
+  const same = line.id
+    ? lines.findIndex(l => l.who === line.who && l.id === line.id)
+    : (() => {
+        const last = lines.length - 1;
+        const prev = lines[last];
+        const grows = prev && !prev.id && prev.who === 'you' && line.who === 'you' && line.text.startsWith(prev.text);
+        return grows ? last : -1;
+      })();
+  if (same < 0) return [...lines, line];
+  const next = [...lines];
+  next[same] = { ...line, ...(lines[same].at ? { at: lines[same].at } : {}) };
+  return next;
 }
 
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);

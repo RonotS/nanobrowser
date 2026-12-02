@@ -16,7 +16,7 @@ import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { NoSessionError, VoiceAgent } from './voice-agent';
 import { Waveform } from './Waveform';
-import { voiceChat } from './voice-history';
+import { voiceChat, withLine } from './voice-history';
 import type { VoiceRecord } from './voice-history';
 import { ChevronIcon, CloseIcon, MicIcon, MicOffIcon } from '@src/ui/icons';
 import type { WaveMode } from './Waveform';
@@ -289,10 +289,15 @@ export function VoiceBar({
     if (!current?.lines.length || !latest.current.saveHistory) return;
     void saveChatToCommandCenter(voiceChat(current, ended)).catch(e => console.warn('[voice] call not saved', e));
   };
-  const remember = (who: VoiceRecord['lines'][number]['who'], text: string) => {
+  const remember = (who: VoiceRecord['lines'][number]['who'], text: string, id?: string) => {
     const current = record.current;
     if (!current || !text.trim()) return;
-    current.lines.push({ who, text: text.trim().slice(0, 20_000), at: new Date().toISOString() });
+    current.lines = withLine(current.lines, {
+      who,
+      text: text.trim().slice(0, 20_000),
+      at: new Date().toISOString(),
+      ...(id ? { id } : {}),
+    });
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => flushRecord(false), 5_000);
   };
@@ -351,8 +356,8 @@ export function VoiceBar({
         runTool,
         onState: setState,
         onLine: line => {
-          setLines(current => [...current.slice(-5), line]);
-          remember(line.who, line.text);
+          setLines(current => withLine(current, line).slice(-6));
+          remember(line.who, line.text, line.id);
         },
         onError: message => setError(message),
       });

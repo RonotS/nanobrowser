@@ -100,6 +100,45 @@ describe('a notes session on the feed', () => {
     expect(session.flush().utterances).toEqual([]);
   });
 
+  it('keeps listening when Meet opens a new caption channel mid-call and the old one closes late (Dec 1)', () => {
+    const { session, sent } = setup();
+    session.hooked();
+    session.opened('captions_v2', 1);
+    session.message('captions_v2', 'in', replyMessage(OWN_SEQ + 1));
+    expect(session.feed).toBe('live');
+    // A third person joins: Meet opens channel 2. It is asked for captions at once, in a new round.
+    session.opened('captions_v2', 2);
+    expect(sent).toHaveLength(2);
+    expect(decodeOutgoing(sent[1])).toMatchObject({ kind: 'language', lang: 'en-US', seq: OWN_SEQ + 2 });
+    expect(session.feed).toBe('asked');
+    // Channel 1's close arrives after: the feed is still channel 2's (before, this set it "waiting" for 11 minutes).
+    session.closed('captions_v2', 1);
+    expect(session.feed).toBe('asked');
+    session.message('captions_v2', 'in', replyMessage(OWN_SEQ + 2));
+    expect(session.feed).toBe('live');
+    session.message('captions_v2', 'in', captionMessage(1, 1, 'kaila ka sa naa karon sa call', true));
+    expect(session.flush().utterances.map(u => u.text)).toEqual(['kaila ka sa naa karon sa call']);
+    // The hook telling again of the channel already listened to asks nothing more.
+    session.opened('captions_v2', 2);
+    expect(sent).toHaveLength(2);
+    // Channel 2 closing does stop it, until another opens.
+    session.closed('captions_v2', 2);
+    expect(session.feed).toBe('waiting');
+    session.opened('captions_v2', 3);
+    expect(sent).toHaveLength(3);
+    expect(session.feed).toBe('asked');
+  });
+
+  it('a hook without channel numbers (a Meet tab older than this build) works as before', () => {
+    const { session, sent } = setup();
+    session.hooked();
+    session.opened('captions_v2');
+    session.opened('captions_v2');
+    expect(sent).toHaveLength(1);
+    session.closed('captions_v2');
+    expect(session.feed).toBe('waiting');
+  });
+
   it("notices Meet's own CC request (to ask again), and a page with no hook", () => {
     const { session, later } = setup();
     expect(session.message('captions_v2', 'out', encodeLanguage(3, ''))).toBe(true);

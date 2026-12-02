@@ -329,6 +329,8 @@ export class FeedSession {
   #epoch = 0;
   #hooked = false;
   #open = false;
+  /** The caption channel being listened to (the page hook numbers them); null while none is open. */
+  #channel: number | null = null;
   #answered = false;
   #flowing = false;
 
@@ -344,15 +346,24 @@ export class FeedSession {
     this.#hooked = true;
   }
 
-  opened(label: string): void {
-    if (label !== 'captions_v2' || this.#open) return;
+  /**
+   * A caption channel is open. Meet can open a new one mid-call (Dec 1: right after a third person joined, the notes
+   * lost Meet's captions for 11 minutes): a new channel is asked for captions at once, and only the channel being
+   * listened to can close the feed, so the old one's late close changes nothing.
+   */
+  opened(label: string, n = 0): void {
+    if (label !== 'captions_v2' || (this.#open && this.#channel === n)) return;
+    const another = this.#open;
     this.#open = true;
+    this.#channel = n;
+    if (another) this.#answered = false;
     this.ask();
   }
 
-  closed(label: string): void {
-    if (label !== 'captions_v2') return;
+  closed(label: string, n = 0): void {
+    if (label !== 'captions_v2' || n !== this.#channel) return;
     this.#open = false;
+    this.#channel = null;
     this.#answered = false;
     this.#flowing = false;
   }

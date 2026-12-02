@@ -2,9 +2,10 @@
 // closes. The panel starts and stops a session and shows it (NotesView); this keeps it in `notesStorage`:
 //
 // - The words: the Meet tab's notes script (entrypoints/meet-notes.content.ts) reports Meet's caption feed, named
-//   (store/meet-feed.ts). Meet's own recognition is so-so (Aaron 2026-11-27: "the transcriptions are bad"), so each
-//   speaker's finished turn is transcribed again by OpenAI through Command Center from the recording's sound (the
-//   last 150 s are kept), and its words replace Meet's when they fit (`fitsTurn`); the names stay Meet's. When the
+//   (store/meet-feed.ts). Meet's own recognition is so-so (Aaron 2026-11-27: "the transcriptions are bad") and English
+//   only, while the team mixes English with Tagalog and Bisaya, so each speaker's finished turn is transcribed again by
+//   OpenAI through Command Center from the recording's sound (the last 150 s are kept), in whatever language was
+//   spoken, and its words replace Meet's (`usableTurnText`, Dec 1); the names and times stay Meet's. When the
 //   feed isn't live 15 s into the call (the tab was opened before Bash AI loaded, or Meet changed its feed), the sound
 //   is transcribed in 15-second clips instead, with no speaker names, until the feed comes back.
 // - The recording: Chrome hands the worker the Meet tab (`tabCapture.getMediaStreamId`, allowed once the person has
@@ -31,9 +32,9 @@ import type { FeedReport } from '@src/store/meet-feed';
 import {
   CONSENT_NOTICE,
   SUMMARY_SYSTEM,
+  TRANSCRIBE_HINT,
   addSoundLine,
   applyFeed,
-  fitsTurn,
   foldTurn,
   keepTurn,
   meetTitle,
@@ -42,6 +43,7 @@ import {
   notesText,
   summaryPrompt,
   turnsToPolish,
+  usableTurnText,
 } from '@src/store/meeting-notes';
 import type { NotesRecording, NotesSession, Turn } from '@src/store/meeting-notes';
 import { CHAT_SYSTEM, NO_MESSAGE, chatPrompt, isAddressed, splitChatMessage } from '@src/store/meeting-chat';
@@ -58,7 +60,10 @@ export type NotesRequest =
 const FEED_GRACE_MS = 15_000;
 /** Out of the call this long (after being in it): the notes stop and save themselves. */
 const LEFT_CALL_MS = 20_000;
-/** The language asked of Meet's captions. */
+/**
+ * The language asked of Meet's captions. They now give who spoke and when; the words are OpenAI's (TRANSCRIBE_HINT),
+ * which hears Tagalog and Bisaya as well as English.
+ */
 const CAPTION_LANGUAGE = 'en-US';
 
 let session: NotesSession | null = null;
@@ -195,8 +200,8 @@ function onFeed(report: FeedReport): void {
   if (!report.inCall && lastInCall !== null && now - lastInCall > LEFT_CALL_MS) void stopAndSave();
 }
 
-/** Sound (base64 WAV) as text, through Command Center's transcription model; '' when it can't. */
-async function transcribe(wav: string, prompt?: string): Promise<string> {
+/** Sound (base64 WAV) as text, through Command Center's transcription model, in whatever language was spoken. */
+async function transcribe(wav: string): Promise<string> {
   const cc = await commandCenterStorage.get();
   const model = cc?.extras?.voice.transcription;
   if (!cc || !model) return '';
@@ -209,7 +214,7 @@ async function transcribe(wav: string, prompt?: string): Promise<string> {
       baseUrl: commandCenterBaseUrl(cc.url, 'openai'),
     },
     audio,
-    { language: CAPTION_LANGUAGE, fetch: commandCenterFetch, prompt },
+    { fetch: commandCenterFetch, prompt: TRANSCRIBE_HINT },
   ).catch(() => '');
 }
 
@@ -219,16 +224,10 @@ async function onClip(key: string, at: string, wav: string): Promise<void> {
   if (text && session?.key === key) update(s => ({ ...s, lines: addSoundLine(s.lines, at, text) }));
 }
 
-/** The words OpenAI should spell right: the company's terms and the speakers' names. */
-function spellingHint(current: NotesSession): string {
-  const names = [...new Set(current.lines.map(l => l.speaker).filter(Boolean))];
-  return ['Kinetic Scaling, Bash AI, Command Center, ClickUp, GoHighLevel', ...names].join(', ');
-}
-
 /**
- * A speaker's finished turns: transcribed again from the recording's sound (Meet's words stay when OpenAI's don't fit,
- * or when the recording isn't running; the person's own turns need their microphone in it), then checked for a
- * request to Bash AI to post in the Meet chat.
+ * A speaker's finished turns: transcribed again from the recording's sound, and OpenAI's words used (Meet's stay only
+ * when OpenAI gives none that can be speech, or when the recording isn't running; the person's own turns need their
+ * microphone in it), then checked for a request to Bash AI to post in the Meet chat.
  */
 async function polishTurns(key: string): Promise<void> {
   const current = session;
@@ -263,9 +262,9 @@ async function polishTurn(key: string, turn: Turn): Promise<string> {
   const answer = (await chrome.runtime
     .sendMessage({ target: 'recorder', type: 'rec-slice', key, from, to })
     .catch(() => undefined)) as { wav?: string } | undefined;
-  const text = answer?.wav && session ? await transcribe(answer.wav, spellingHint(session)) : '';
+  const text = answer?.wav && session ? await transcribe(answer.wav) : '';
   if (session?.key !== key) return turn.text;
-  if (text && fitsTurn(turn.text, text)) {
+  if (usableTurnText(turn.text, text, (to - from) / 1000)) {
     update(s => ({ ...s, lines: foldTurn(s.lines, turn, text), folded: [...(s.folded ?? []), ...turn.ids] }));
     return text;
   }
