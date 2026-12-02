@@ -589,6 +589,8 @@
   "side.videos.allReviewed": "All reviewed",
   "side.videos.requestChanges": "Request changes",
   "side.videos.quickChange": "Quick change",
+  "side.videos.play": "Play",
+  "side.videos.closePlayer": "Close player",
   "side.videos.whatChange": "What should change?",
   "side.videos.style": "Style",
   "side.videos.voice": "Voice",

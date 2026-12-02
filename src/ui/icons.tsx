@@ -341,3 +341,10 @@ export const FilmIcon = (p: IconProps) => (
     <path d="m10 9 5 3-5 3V9Z" />
   </Svg>
 );
+
+/** Play: a triangle pointing right. */
+export const PlayIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M8 5.5v13l10.5-6.5L8 5.5Z" />
+  </Svg>
+);

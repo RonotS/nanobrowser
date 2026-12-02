@@ -589,6 +589,8 @@
   "side.videos.allReviewed": "已全部審核",
   "side.videos.requestChanges": "要求修改",
   "side.videos.quickChange": "快速修改",
+  "side.videos.play": "播放",
+  "side.videos.closePlayer": "關閉播放器",
   "side.videos.whatChange": "需要修改什麼？",
   "side.videos.style": "字幕樣式",
   "side.videos.voice": "配音",
