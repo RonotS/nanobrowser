@@ -29,6 +29,8 @@ export default defineContentScript({
     const report = () => {
       pending = null;
       if (!session) return;
+      // In the call with no caption channel known: ask the hook again which are open (it answers with each open one).
+      if (session.feed === 'waiting' && inMeetCall()) toPage({ type: 'hello' });
       try {
         void chrome.runtime.sendMessage(session.flush()).catch(() => undefined);
       } catch {
@@ -44,13 +46,16 @@ export default defineContentScript({
       const m = (event as CustomEvent).detail as {
         type?: string;
         label?: string;
+        n?: number;
         dir?: 'in' | 'out';
         buf?: ArrayBuffer;
       };
       if (!session || !m || typeof m !== 'object') return;
+      // A Meet tab opened before this build has a hook without channel numbers: 0 for all, as before.
+      const n = typeof m.n === 'number' ? m.n : 0;
       if (m.type === 'hooked') session.hooked();
-      else if (m.type === 'open' && m.label) session.opened(m.label);
-      else if (m.type === 'close' && m.label) session.closed(m.label);
+      else if (m.type === 'open' && m.label) session.opened(m.label, n);
+      else if (m.type === 'close' && m.label) session.closed(m.label, n);
       else if (m.type === 'msg' && m.label && m.dir && m.buf instanceof ArrayBuffer) {
         // Meet's CC button changed captions: ask for ours again once it has its answer.
         if (session.message(m.label, m.dir, new Uint8Array(m.buf))) {
