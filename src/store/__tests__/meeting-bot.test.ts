@@ -5,11 +5,13 @@ import {
   QUOTE_LIMIT,
   leaveMeeting,
   lineId,
+  lineWho,
   looksLikeDialIn,
   meetCallUrl,
   mergeLines,
   pendingLive,
   readMeeting,
+  speakerName,
   transcriptQuote,
 } from '../meeting-bot';
 import type { MeetingLine } from '../meeting-bot';
@@ -59,6 +61,38 @@ describe('the bot', () => {
     });
   });
 
+  it('keeps who said a line when Meet\'s captions named them (Dec 2 call: every line read "Meeting")', async () => {
+    const view = {
+      id: 'sess-1234',
+      status: 'in-call',
+      endedReason: null,
+      startedAt: '',
+      title: 'Tech Developer Meeting',
+      invited: [],
+      lines: [
+        { ...line(1, 'meeting', 'So how often do we have to update it?'), speaker: 'Bashir Kila' },
+        { ...line(2, 'meeting', 'Every year.'), speaker: '  Aaron\n Santos ' },
+        { ...line(3, 'meeting', 'Option two.') },
+        { ...line(4, 'bash-ai', 'Noted.'), speaker: 'Aaron Santos' },
+        { ...line(5, 'meeting', 'And'), speaker: 42 },
+      ],
+      last: 5,
+    };
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(view), { status: 200 }));
+    const read = await readMeeting(meeting, 0, fetchImpl as unknown as typeof fetch);
+    expect(read.lines.map(l => l.speaker)).toEqual(['Bashir Kila', 'Aaron Santos', undefined, undefined, undefined]);
+    expect(read.lines.map(lineWho)).toEqual(['Bashir Kila', 'Aaron Santos', 'Meeting', 'Bash AI', 'Meeting']);
+    expect(read.lines[2]).not.toHaveProperty('speaker');
+  });
+
+  it('a speaker name is one clean line of at most 60 characters, or none', () => {
+    expect(speakerName('Mario Tumamak')).toBe('Mario Tumamak');
+    expect(speakerName('Ana\u0000 María\t[host]')).toBe('Ana María host');
+    expect(speakerName('x'.repeat(80))).toHaveLength(60);
+    expect(speakerName('   ')).toBeUndefined();
+    expect(speakerName(null)).toBeUndefined();
+  });
+
   it('says when it no longer has the call, and removes Bash AI with a POST', async () => {
     const gone = vi.fn(async () => new Response('{}', { status: 404 }));
     await expect(readMeeting(meeting, 0, gone as unknown as typeof fetch)).rejects.toBeInstanceOf(MeetingGoneError);
@@ -96,6 +130,21 @@ describe('the transcript', () => {
     expect(quote).toContain('[11:42 PM] Bash AI: Install America at 9 AM.');
     expect(quote).toContain('[11:42 PM] —: Bash AI was admitted to the call.');
     expect(transcriptQuote({ title: null, invited: [] }, [])).toContain('(nothing said yet)');
+  });
+
+  it("names who said each line when Meet's captions did, and no longer says nobody can be told apart", () => {
+    const quote = transcriptQuote({ title: 'Tech Developer Meeting', invited: [] }, [
+      { ...line(1, 'meeting', 'So how often do we have to update it?'), speaker: 'Bashir Kila' },
+      { ...line(2, 'meeting', 'Every year.'), speaker: 'Aaron Santos' },
+      line(3, 'meeting', 'Option two.'),
+      line(4, 'bash-ai', 'Noted.'),
+    ]);
+    expect(quote).not.toContain('cannot say who spoke');
+    expect(quote).toContain("Speakers' names come from Meet's captions");
+    expect(quote).toContain('[11:42 PM] Bashir Kila: So how often do we have to update it?');
+    expect(quote).toContain('[11:42 PM] Aaron Santos: Every year.');
+    expect(quote).toContain('[11:42 PM] Meeting: Option two.');
+    expect(quote).toContain('[11:42 PM] Bash AI: Noted.');
   });
 
   it('keeps the latest part of a long meeting', () => {
