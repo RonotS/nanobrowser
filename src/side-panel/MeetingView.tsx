@@ -384,6 +384,7 @@ export function MeetingView({ onAsk }: { onAsk: (ask: SideAsk) => void }) {
                     key={lineId(line)}
                     id={lineId(line)}
                     who={line.who}
+                    speaker={line.speaker}
                     at={line.at}
                     text={line.text}
                     animate={fresh.current.has(lineId(line)) && i >= lines.length - ANIMATED_LINES}
@@ -452,12 +453,15 @@ export function MeetingView({ onAsk }: { onAsk: (ask: SideAsk) => void }) {
 function TranscriptLine({
   id,
   who,
+  speaker,
   at,
   text,
   animate,
 }: {
   id: string;
   who: MeetingLine['who'];
+  /** Who said it, when Meet's captions named them (the bot in its own browser). */
+  speaker?: string;
   at: string;
   text: string;
   animate: boolean;
@@ -467,7 +471,7 @@ function TranscriptLine({
       <span className="mr-1.5 text-[11px] text-nb-muted">{lineClock(at)}</span>
       {who === 'note' ? null : (
         <span className={`mr-1 font-medium ${who === 'bash-ai' ? 'text-nb-accent' : ''}`}>
-          {who === 'bash-ai' ? 'Bash AI' : t('meeting.who.meeting')}:
+          {who === 'bash-ai' ? 'Bash AI' : speaker || t('meeting.who.meeting')}:
         </span>
       )}
       {animate ? <SmoothSpan id={id} text={text} /> : text}

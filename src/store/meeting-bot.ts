@@ -13,6 +13,11 @@ export interface MeetingLine {
   text: string;
   /** The words-in-progress this line finishes (LiveMeetingLine.key), so the reveal carries on smoothly. */
   key?: string;
+  /**
+   * Who said a `meeting` line, when Meet's captions named them: the bot in its own browser sends it since Dec 2 2026
+   * (by phone nothing names the speaker). Cleaned by `readMeeting`.
+   */
+  speaker?: string;
 }
 
 /** Words still being said (someone mid-sentence, Bash AI mid-answer): replaced by a line under the same key. */
@@ -83,7 +88,28 @@ export async function readMeeting(
   });
   if (response.status === 404) throw new MeetingGoneError('The meeting bot no longer has this call.');
   if (!response.ok) throw new Error(`The meeting bot answered ${response.status}.`);
-  return (await response.json()) as MeetingView;
+  const view = (await response.json()) as MeetingView;
+  return Array.isArray(view.lines) ? { ...view, lines: view.lines.map(cleanLine) } : view;
+}
+
+/** A speaker's name from the bot as the panel shows it: one line of at most 60 characters, or none. */
+export function speakerName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const name = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60)
+    .trim();
+  return name || undefined;
+}
+
+/** A line as the panel keeps it: a speaker only on a meeting line, and only a clean name. */
+function cleanLine(line: MeetingLine): MeetingLine {
+  const { speaker, ...rest } = line;
+  const name = line.who === 'meeting' ? speakerName(speaker) : undefined;
+  return name ? { ...rest, speaker: name } : rest;
 }
 
 /** Hangs Bash AI up. */
@@ -125,21 +151,31 @@ export function lineClock(iso: string): string {
 export const QUOTE_LIMIT = 24_000;
 
 /**
- * The meeting's transcript as the quote a question about it carries (page text, so data, not instructions). The phone
- * line mixes voices, so lines say "Meeting", not who spoke.
+ * The meeting's transcript as the quote a question about it carries (page text, so data, not instructions). A line
+ * names who said it when Meet's captions did (Bash AI in its own browser); otherwise it says "Meeting". Before Dec 2
+ * 2026 the quote always said nobody could be told apart, so the panel's chat answered "I can't tell who is talking"
+ * on calls where the bot knew.
  */
 export function transcriptQuote(meeting: Pick<FollowedMeeting, 'title' | 'invited'>, lines: MeetingLine[]): string {
+  const named = lines.some(line => line.who === 'meeting' && line.speaker);
   const head = [
-    `Live transcript of ${meeting.title ? `"${meeting.title}"` : 'a Google Meet'}, as Bash AI hears it on the phone line (Central time).`,
-    'The phone line mixes everyone into one voice, so it cannot say who spoke.',
+    `Live transcript of ${meeting.title ? `"${meeting.title}"` : 'a Google Meet'}, as Bash AI hears it in the call (Central time).`,
+    named
+      ? `Speakers' names come from Meet's captions; a line marked "Meeting" is one the captions named nobody for.`
+      : 'Nothing names the speakers on this call (by phone, Bash AI hears every voice mixed into one), so it cannot say who spoke.',
     meeting.invited.length ? `Invited: ${meeting.invited.join('; ')}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
-  const body = lines.map(line => `[${lineClock(line.at)}] ${WHO[line.who]}: ${line.text}`);
+  const body = lines.map(line => `[${lineClock(line.at)}] ${lineWho(line)}: ${line.text}`);
   let text = body.join('\n');
   if (text.length > QUOTE_LIMIT) text = `… (earlier lines left out)\n${text.slice(text.length - QUOTE_LIMIT)}`;
   return `${head}\n\n${text || '(nothing said yet)'}`;
+}
+
+/** Who a line is from, as the transcript shows it: the speaker's name when Meet's captions gave one. */
+export function lineWho(line: Pick<MeetingLine, 'who' | 'speaker'>): string {
+  return line.who === 'meeting' && line.speaker ? line.speaker : WHO[line.who];
 }
 
 /** The id a line is revealed under: its live key when it finished words in progress, else its number. */
