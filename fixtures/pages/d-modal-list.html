@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Assign clients (a modal with a long list)</title><link rel="stylesheet" href="/style.css">
+<style>
+  /* The Tailwind classes the app's modal uses, written out (Tailwind v3 values). */
+  .fixed { position: fixed; }
+  .inset-0 { inset: 0; }
+  .flex { display: flex; }
+  .flex-col { flex-direction: column; }
+  .items-center { align-items: center; }
+  .justify-center { justify-content: center; }
+  .justify-between { justify-content: space-between; }
+  .z-50 { z-index: 50; }
+  .w-full { width: 100%; }
+  .max-w-2xl { max-width: 42rem; }
+  .relative { position: relative; }
+  .p-5 { padding: 1.25rem; }
+  .pb-3 { padding-bottom: 0.75rem; }
+  .pb-2 { padding-bottom: 0.5rem; }
+  .px-5 { padding-left: 1.25rem; padding-right: 1.25rem; }
+  .px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .py-2\.5 { padding-top: 0.625rem; padding-bottom: 0.625rem; }
+  .flex-1 { flex: 1 1 0%; }
+  .overflow-y-auto { overflow-y: auto; }
+  .space-y-1 > :not([hidden]) ~ :not([hidden]) { margin-top: 0.25rem; }
+  .gap-2 { gap: 0.5rem; }
+  .gap-3 { gap: 0.75rem; }
+  .rounded { border-radius: 0.25rem; }
+  .rounded-lg { border-radius: 0.5rem; }
+  .rounded-xl { border-radius: 0.75rem; }
+  .cursor-pointer { cursor: pointer; }
+  .w-4 { width: 1rem; }
+  .h-4 { height: 1rem; }
+  .shrink-0 { flex-shrink: 0; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  /* Looks only. */
+  .panel { background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; }
+  .row:hover { background: #27272a; }
+  .box { border: 1px solid #71717a; display: flex; align-items: center; justify-content: center; font-size: 11px; }
+  .box.on { background: #2563eb; border-color: #2563eb; }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 9999px; background: #3f3f46; margin-left: 8px; }
+  .muted { color: #a1a1aa; font-size: 13px; }
+  .footer { border-top: 1px solid #3f3f46; }
+  .members td { padding: 6px 8px; }
+</style></head>
+<body>
+<h1>Team</h1>
+<p><label><input type="checkbox" id="show-archived"> Show archived members</label></p>
+<p><button type="button" id="open-assign">Assign clients</button></p>
+<table class="members" id="members"></table>
+
+<!-- The modal, as the app draws it: no dialog role, a scrolling list without a role, rows that are labels around a
+     screen-reader-only checkbox. The panel is position: relative, outside the list, so it is the hidden inputs'
+     containing block and scrolling the list does not move them. -->
+<div id="backdrop" class="fixed inset-0 flex items-center justify-center z-50" style="background: rgba(0, 0, 0, 0.75)">
+  <div id="panel" class="panel rounded-xl w-full max-w-2xl relative flex flex-col" style="max-height: 80vh">
+    <div class="p-5 pb-3">
+      <h2 style="margin: 0 0 4px">Assign clients</h2>
+      <p class="muted" style="margin: 0 0 10px">Choose the clients Sam Example manages. <span id="count">0 selected</span></p>
+      <input type="text" id="search" placeholder="Search clients..." style="width: 100%; box-sizing: border-box" />
+      <div class="flex gap-2" style="margin-top: 8px">
+        <button type="button" id="select-visible">Select all visible</button>
+        <button type="button" id="deselect-visible">Deselect all visible</button>
+      </div>
+    </div>
+    <div id="list" class="flex-1 overflow-y-auto px-5 pb-2" style="min-height: 0">
+      <div id="rows" class="space-y-1"></div>
+    </div>
+    <div class="footer flex justify-between p-5">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="button" id="save">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Made-up client names: this repository is public.
+  const STATUSES = ['Active', 'Paused', 'Onboarding'];
+  const clients = Array.from({ length: 150 }, (_, i) => ({
+    id: `c${String(i + 1).padStart(3, '0')}`,
+    name: `Acme Bath ${String(i + 1).padStart(3, '0')}`,
+    status: STATUSES[i % 3],
+  }));
+  const selected = new Set();
+  /** Every change event on a client's box, in order ("c120:on"), and the boxes ticked now, sorted. */
+  window.changes = [];
+  window.ticked = () => [...selected].sort();
+  window.saved = null;
+
+  const rows = document.getElementById('rows');
+  for (const c of clients) {
+    const label = document.createElement('label');
+    label.className = 'row flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer';
+    label.dataset.row = c.id;
+    label.innerHTML =
+      `<input type="checkbox" class="sr-only" id="${c.id}" data-client="${c.id}">` +
+      `<div class="box w-4 h-4 rounded shrink-0"></div>` +
+      `<div><span>${c.name}</span><span class="badge">${c.status}</span></div>`;
+    rows.appendChild(label);
+  }
+  const draw = id => {
+    const box = document.querySelector(`[data-row="${id}"] .box`);
+    const on = selected.has(id);
+    box.classList.toggle('on', on);
+    box.textContent = on ? '✓' : '';
+    document.getElementById('count').textContent = `${selected.size} selected`;
+  };
+  rows.addEventListener('change', e => {
+    const input = e.target;
+    if (!input.matches('input[data-client]')) return;
+    const id = input.dataset.client;
+    if (input.checked) selected.add(id);
+    else selected.delete(id);
+    window.changes.push(`${id}:${input.checked ? 'on' : 'off'}`);
+    draw(id);
+  });
+  const visibleRows = () => [...rows.children].filter(r => !r.hidden);
+  const setVisible = on =>
+    visibleRows().forEach(r => {
+      const input = r.querySelector('input');
+      if (input.checked === on) return;
+      input.checked = on;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  document.getElementById('select-visible').addEventListener('click', () => setVisible(true));
+  document.getElementById('deselect-visible').addEventListener('click', () => setVisible(false));
+  document.getElementById('search').addEventListener('input', e => {
+    const q = e.target.value.trim().toLowerCase();
+    for (const r of rows.children) r.hidden = !!q && !r.textContent.toLowerCase().includes(q);
+  });
+
+  const backdrop = document.getElementById('backdrop');
+  window.closeModal = () => (backdrop.style.display = 'none');
+  window.openModal = () => (backdrop.style.display = '');
+  document.getElementById('cancel').addEventListener('click', () => window.closeModal());
+  document.getElementById('save').addEventListener('click', () => {
+    window.saved = window.ticked();
+    window.closeModal();
+  });
+  document.getElementById('open-assign').addEventListener('click', () => window.openModal());
+  // ?modal=closed starts with the modal closed.
+  if (new URLSearchParams(location.search).get('modal') === 'closed') window.closeModal();
+
+  /** The page behind: a long table of made-up team members. */
+  const members = document.getElementById('members');
+  for (let i = 1; i <= 90; i++) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>Member ${i}</td><td>Example role ${(i % 4) + 1}</td><td>${(i * 7) % 31} clients</td>`;
+    members.appendChild(tr);
+  }
+  /** Scroll offsets the scenarios read. */
+  window.offsets = () => {
+    const list = document.getElementById('list');
+    return {
+      list: list.scrollTop,
+      listMax: list.scrollHeight - list.clientHeight,
+      page: document.scrollingElement.scrollTop,
+      pageMax: document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight,
+    };
+  };
+</script>
+</body>
+</html>

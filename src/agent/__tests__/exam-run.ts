@@ -24,6 +24,18 @@ import {
   GO_TO,
   pageOfResult,
 } from '../command-center';
+import {
+  CHECK_HELPERS,
+  checkStartHelper,
+  checkTellHelper,
+  HELPER_TOOLS,
+  helperAgentTools,
+  HELPERS_PROMPT,
+  helpersReport,
+  START_HELPER,
+  TELL_HELPER,
+} from '../helpers';
+import type { HelperView } from '../helpers';
 import { AgentLoop } from '../loop';
 import type { LoopEnd } from '../loop';
 import { agentSystemPrompt, commandCenterSections } from '../prompt';
@@ -31,7 +43,7 @@ import type { ResolvedModel } from '../run';
 import { FakeHost, FakeLayer, ok } from '../testing/fake-layer';
 import { kindOf, toolsForRun } from '../tools';
 import type { AgentTool } from '../tools';
-import { EXAM_NOW, EXAM_VIDEO_OPTIONS, guideShown, worldAnswer, worldGuide, worldPage } from './exam';
+import { EXAM_NOW, EXAM_VIDEO_OPTIONS, guideShown, newWorld, worldAnswer, worldGuide, worldPage } from './exam';
 import type { ExamCase, ExamRun, ExamStep } from './exam';
 
 /** Who the run is for and what Command Center gives them: its tools (Bash AI's own marked `via`) and their brief. */
@@ -54,13 +66,24 @@ export function examAgent(
     knowledge: { brief: setup.brief, tools: own, at: EXAM_NOW },
   });
   const adVideoTools = adVideoAgentTools(EXAM_VIDEO_OPTIONS);
-  const tools = toolsForRun({ vision, agentTools: [...commandCenterAgentTools(all), ...adVideoTools] });
+  // The main agent's own helper tools and rules join as RunManager adds them; NB_EXAM_HELPERS=0 leaves them out, to see
+  // what they change in the other cases.
+  const helpers = process.env.NB_EXAM_HELPERS !== '0';
+  const tools = toolsForRun({
+    vision,
+    agentTools: [...commandCenterAgentTools(all), ...adVideoTools, ...(helpers ? helperAgentTools() : [])],
+  });
   const system = agentSystemPrompt({
     tools: tools.map(t => t.name),
-    commandCenter: commandCenterSections(commandCenterPrompt(all, setup.person, setup.brief), {
-      voice: true,
-      adVideo: adVideoPrompt(EXAM_VIDEO_OPTIONS),
-    }),
+    commandCenter: [
+      commandCenterSections(commandCenterPrompt(all, setup.person, setup.brief), {
+        voice: true,
+        adVideo: adVideoPrompt(EXAM_VIDEO_OPTIONS),
+      }),
+      helpers ? HELPERS_PROMPT : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   });
   return { system, tools, all };
 }
@@ -113,6 +136,10 @@ export async function runExamCase(
   const briefed = test.brief ? { ...setup, brief: `${setup.brief.trimEnd()}\n\n${test.brief}` } : setup;
   const { system, tools, all } = examAgent(briefed, model.profile.vision);
   const steps: ExamStep[] = [];
+  // The helpers working for the chat: the case's, then those the run starts (they work on; none ends in a trial).
+  const helpers: HelperView[] = [...(test.helpers ?? [])];
+  // What this run changes in the made-up company, so its later lookups show it.
+  const world = newWorld();
   const stop = new AbortController();
   const args = (input: unknown) => (input && typeof input === 'object' ? (input as Record<string, unknown>) : {});
 
@@ -181,7 +208,7 @@ export async function runExamCase(
             isError: true,
           };
         }
-        const answer = worldAnswer(name, toolArgs);
+        const answer = worldAnswer(name, toolArgs, world);
         steps.push({
           kind: 'cc',
           tool: name,
@@ -206,6 +233,10 @@ export async function runExamCase(
           shown: typeof query === 'string' ? [] : guideShown(query),
         });
         return runAdVideoGuide(input, { options: EXAM_VIDEO_OPTIONS, read: async q => worldGuide(q), wrap });
+      }
+      if (HELPER_TOOLS.has(call.toolName)) {
+        steps.push({ kind: 'own', tool: call.toolName, args: input, shown: [] });
+        return helperAnswer(call.toolName, input, helpers);
       }
       if (call.toolName === RENDER_AD_VIDEO || call.toolName === REVISE_AD_VIDEO) {
         steps.push({ kind: 'own', tool: call.toolName, args: input, shown: [] });
@@ -232,4 +263,39 @@ export async function runExamCase(
     usage: end.usage,
     ...(end.reason ? { reason: end.reason } : {}),
   };
+}
+
+/** The helper tools, answered as RunManager answers them, over the helpers of the trial. */
+function helperAnswer(
+  tool: string,
+  input: Record<string, unknown>,
+  helpers: HelperView[],
+): { text: string; isError: boolean } {
+  if (tool === START_HELPER) {
+    const check = checkStartHelper(input);
+    if (!check.ok) return { text: `error INVALID_ARGUMENT (no helper started)\n${check.reason}`, isError: true };
+    const id = `h${helpers.length + 1}`;
+    helpers.push({ id, title: check.args.title, status: 'running', startedAt: EXAM_NOW });
+    return {
+      text: `start_helper · helper ${id} started on "${check.args.title}" in a background tab. Its result comes back to you and to the user when it ends.`,
+      isError: false,
+    };
+  }
+  if (tool === CHECK_HELPERS) return { text: helpersReport(helpers), isError: false };
+  const id = tool === TELL_HELPER ? (checkTellHelper(input) as { id?: string }).id : String(input.id ?? '');
+  const helper = helpers.find(h => h.id === id);
+  if (!helper) {
+    return {
+      text: `error NOT_FOUND\nThis chat has no helper with the id "${id ?? ''}"; check_helpers lists them.`,
+      isError: true,
+    };
+  }
+  if (tool === TELL_HELPER) {
+    return {
+      text: `tell_helper · passed on to helper ${helper.id} ("${helper.title}"); it reads it at its next step.`,
+      isError: false,
+    };
+  }
+  helper.status = 'stopped';
+  return { text: `stop_helper · helper ${helper.id} ("${helper.title}") was stopped.`, isError: false };
 }

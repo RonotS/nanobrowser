@@ -6,6 +6,7 @@ import { AD_VIDEO_GUIDE, RENDER_AD_VIDEO, REVISE_AD_VIDEO } from './ad-video';
 import { READ_ATTACHMENT_TOOL } from './attachments';
 import { CC_ACTION, CC_READ, GO_TO } from './command-center';
 import { GENERATE_IMAGE, GENERATE_VIDEO } from './media';
+import { CHECK_HELPERS, HELPER_TOOLS } from './helpers';
 import { SAVE_FILE_TOOL } from './save-file';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
@@ -149,6 +150,10 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === RENDER_AD_VIDEO || tool === REVISE_AD_VIDEO) return 'state';
   // The ad video guide only reads Command Center.
   if (tool === AD_VIDEO_GUIDE) return 'read';
+  // Helpers: asking how they do only reads; starting, telling or stopping one changes no page, like a Command Center
+  // action.
+  if (tool === CHECK_HELPERS) return 'read';
+  if (HELPER_TOOLS.has(tool)) return 'state';
   if (tool === 'tabs') return args.action === 'list' ? 'read' : 'mutate';
   const spec = TOOL_SPECS.find(s => s.name === tool);
   if (!spec) return 'mutate';

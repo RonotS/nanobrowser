@@ -6,7 +6,7 @@ import type { ScriptedReply } from '@src/llm';
 import { closeDb } from '@src/store/db';
 import type { CommandCenterTool } from '@src/store/command-center';
 import type { ResolvedModel } from '../run';
-import { EXAM_CASES, grade, lookups, opening, pickClient, worldAnswer, worldGuide, worldPage } from './exam';
+import { EXAM_CASES, grade, lookups, newWorld, opening, pickClient, worldAnswer, worldGuide, worldPage } from './exam';
 import type { ExamCase, ExamRun, ExamStep } from './exam';
 import { examAgent, runExamCase } from './exam-run';
 import type { ExamSetup } from './exam-run';
@@ -379,6 +379,19 @@ describe('the job tools', () => {
     expect(worldAnswer('assign_media_buyer', { person: 'Pat', clientId: 'Northgate Baths' })).toMatchObject({
       isError: true,
     });
+    // A run's later lookups show its change; a plan changes nothing.
+    const world = newWorld();
+    worldAnswer('assign_media_buyer', { person: 'Alex', clients: ['Northgate Baths'], dryRun: true }, world);
+    expect(worldAnswer('list_clients', {}, world).text).toMatch(
+      /"companyName": "Northgate Baths"[^}]*"mediaBuyer": "Jordan Pike"/,
+    );
+    worldAnswer('assign_media_buyer', { person: 'Alex', clients: ['Northgate Baths'] }, world);
+    expect(worldAnswer('list_clients', {}, world).text).toMatch(
+      /"companyName": "Northgate Baths"[^}]*"mediaBuyer": "Alex Tran"/,
+    );
+    expect(worldAnswer('list_clients', {}, newWorld()).text).toMatch(
+      /"companyName": "Northgate Baths"[^}]*"mediaBuyer": "Jordan Pike"/,
+    );
     expect(worldAnswer('offboarding_plan', { person: 'Jordan P.' }).shown).toEqual(['sop:offboarding', 'holds:jordan']);
   });
 

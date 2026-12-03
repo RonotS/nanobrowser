@@ -158,7 +158,30 @@ export type DisplayEntry =
       model: string;
       prompt: string;
       at: string;
+    }
+  /**
+   * A helper ended, or stopped to wait for the user (src/agent/helpers.ts): its job, how it ended, and its answer, in
+   * the main chat. Open shows the helper's own chat.
+   */
+  | {
+      kind: 'helper';
+      id: string;
+      helperId: string;
+      title: string;
+      status: RunStatus;
+      text: string;
+      /** The helper's tab when it ended, which Open brings forward. */
+      tabId?: number;
+      at: string;
     };
+
+/** A helper of the conversation in view that has not ended, for the strip above the composer. */
+export interface HelperItem {
+  id: string;
+  title: string;
+  status: RunStatus;
+  tabId?: number;
+}
 
 export interface OpenPrompt {
   id: string;
@@ -234,8 +257,11 @@ export type PanelEventBody =
       streaming?: { id: string; text: string };
       /** The live pair from `storage.session`; absent when there is none and the panel makes one. */
       live?: LivePair;
+      /** Its helpers that have not ended. */
+      helpers?: HelperItem[];
     }
   | { type: 'queue'; items: QueuedMessage[]; returned?: QueuedMessage[] }
+  | { type: 'helpers'; items: HelperItem[] }
   | { type: 'usage'; turn: Usage; total: Usage }
   | { type: 'history'; items: ConversationSummary[] }
   | { type: 'tabs'; tabs: ScopeTab[] }

@@ -9,7 +9,8 @@ import {
 } from '../live-transcript';
 import { LiveEvents, UTTERANCE_PAUSE_MS } from '../voice-agent';
 import type { Delegation, Timers, VoiceLine } from '../voice-agent';
-import { APPROVAL_SPEECH, endSpeech, topicOpening, voiceInstructions, WORKING_NOTE } from '../VoiceBar';
+import { APPROVAL_SPEECH, endSpeech, helperSpeech, topicOpening, voiceInstructions, WORKING_NOTE } from '../VoiceBar';
+import { INITIAL, reduce } from '../state';
 import { callSoFar } from '../voice-history';
 
 const CONNECTION = {
@@ -289,5 +290,39 @@ describe('a prep call', () => {
     expect(text).toContain('from this brief only');
     expect(text).toContain('Hand over anything the brief does not say');
     expect(topicOpening({ title: 'x', text: 'a'.repeat(20_000) })).toContain('… (cut here)');
+  });
+});
+
+describe("a helper's result on a call (2026-12-03)", () => {
+  it('names the job, then says its answer or what it waits on', () => {
+    expect(helperSpeech({ title: 'Lead count', status: 'done', text: 'Twelve leads came in today.' })).toBe(
+      'Lead count: Twelve leads came in today.',
+    );
+    expect(helperSpeech({ title: 'Assign buyers', status: 'awaiting_user', text: 'Which buyer?' })).toBe(
+      'The helper on Assign buyers needs you: Which buyer?',
+    );
+    expect(helperSpeech({ title: 'Lead count', status: 'stopped', text: 'x' })).toBe(
+      'The helper on Lead count was stopped.',
+    );
+    expect(helperSpeech({ title: 'Lead count', status: 'failed', text: '' })).toBe(
+      "The helper on Lead count didn't work.",
+    );
+  });
+
+  it('the panel keeps the working helpers from the snapshot and from each update', () => {
+    const items = [{ id: 'h1', title: 'Lead count', status: 'running' as const, tabId: 7 }];
+    const snap = reduce(INITIAL, {
+      seq: 1,
+      conversationId: 'main',
+      type: 'snapshot',
+      conversation: null,
+      entries: [],
+      status: 'idle',
+      queue: [],
+      prompts: [],
+      helpers: items,
+    });
+    expect(snap.helpers).toEqual(items);
+    expect(reduce(snap, { seq: 2, conversationId: 'main', type: 'helpers', items: [] }).helpers).toEqual([]);
   });
 });

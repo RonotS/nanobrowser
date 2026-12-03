@@ -125,7 +125,9 @@ export const HoverArgsSchema = z.strictObject({ ...actionCommon, target: TargetS
 
 export const ScrollArgsSchema = z.strictObject({
   ...actionCommon,
-  target: TargetSchema.optional().describe('The container to scroll; default: the page'),
+  target: TargetSchema.optional().describe(
+    'The container to scroll, or an element in it (the box around it scrolls); default: what is under the middle of the viewport, usually the page',
+  ),
   to: z.union([z.enum(['top', 'bottom']), TargetSchema]).optional(),
   by: z.strictObject({ pages: z.number().optional(), px: z.number().optional() }).optional(),
 });

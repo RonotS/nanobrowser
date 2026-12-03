@@ -13,7 +13,15 @@ import { browserState } from './header';
 import { assistantDisplay, userDisplay } from './display';
 import type { HostPort, LayerPort } from './ports';
 import { note, RunWriter, storedResult } from './records';
-import { clearsDebt, createsDebt, debtLabel, refusal, unverifiedLines } from './completion';
+import {
+  announcedNextStep,
+  clearsDebt,
+  createsDebt,
+  debtLabel,
+  nextStepRefusal,
+  refusal,
+  unverifiedLines,
+} from './completion';
 import type { DebtEntry } from './completion';
 import { Guards } from './guards';
 import { contextThreshold, elisionChunk, hardLimit, planElision } from './elision';
@@ -82,6 +90,8 @@ export interface LoopOptions {
   restore?: { debt: DebtEntry[]; guards: GuardState };
   /** Messages the user sent while the run worked, taken once each. */
   takeSteering?: () => string[];
+  /** Notes from the app that came in while the run worked (a helper's result), taken once each. */
+  takeNotes?: () => string[];
   /** Makes a small thumbnail of a screenshot for the activity block; none when absent. */
   thumbnail?: (base64: string, mimeType: string) => Promise<string | undefined>;
   /** Runs an agent tool (read_attachment, save_file); `done` is the loop's own. */
@@ -191,6 +201,8 @@ export class AgentLoop {
   /** Some page action reached the page in this run: a plain-text ending then needs done. */
   #mutated = false;
   #plainEndings = 0;
+  /** A final answer that only said what came next was sent back once in this run (`announcedNextStep`). */
+  #nextStepSentBack = false;
   #doneRefusals = 0;
   /** The session's current tab, as the header last read it. */
   #activeTab: number | null = null;
@@ -725,6 +737,11 @@ export class AgentLoop {
       return { call, kind, text: refusal(open), isError: true };
     }
     this.#doneRefusals = 0;
+    const next = outcomeArg === 'failed' || this.#nextStepSentBack ? null : announcedNextStep(summary);
+    if (next) {
+      this.#nextStepSentBack = true;
+      return { call, kind, text: nextStepRefusal(next), isError: true };
+    }
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
     return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome: outcomeArg, summary } };
@@ -757,6 +774,15 @@ export class AgentLoop {
     }
     if (this.#guardStop) return this.salvage(this.#guardStop.reason, `guard_${this.#guardStop.guard}`);
     if (!reply.toolCalls.length) {
+      const next = this.#nextStepSentBack ? null : announcedNextStep(reply.text ?? '');
+      if (next) {
+        // An answer that only says what comes next ends nothing: one note, and the run goes on.
+        this.#nextStepSentBack = true;
+        await this.writer.appNote(
+          `your reply ends with what you will do next ("${next}") but calls no tool, so the run would end here and nothing more would happen. Do that step now, or finish with what you found.`,
+        );
+        return null;
+      }
       if (!this.#mutated) return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
       // Plain text after a mutation: one note, then partial.
       this.#plainEndings++;
@@ -896,6 +922,8 @@ export class AgentLoop {
       const entry = await this.writer.userMessage(text);
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }
+    // Never the user's words, so app notes: the panel shows the helper's own card instead.
+    for (const text of this.options.takeNotes?.() ?? []) await this.writer.appNote(text);
   }
 
   /** One model call; the reply is written when its stream ends, partial text kept on Stop. */

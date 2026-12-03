@@ -10,6 +10,7 @@
 // what it answered. No model judges it. exam-run.ts runs a case through the real loop, and exam.live.test.ts does that
 // with a real model and the real instructions.
 import type { AdVideoGuide, RecentClient, VideoOptions } from '@src/store/command-center';
+import type { HelperView } from '../helpers';
 
 /** The day the exam happens on: a Monday morning, Central time. The loop's clock is set to it. */
 export const EXAM_NOW = '2026-11-30T16:00:00.000Z';
@@ -62,6 +63,8 @@ export interface ExamCase {
   stopAtPageAction?: boolean;
   /** Lines added to the end of the person's brief for this case, such as the recipes they have. */
   brief?: string;
+  /** Helpers already working for this chat when the message comes (src/agent/helpers.ts). */
+  helpers?: HelperView[];
   checks: ExamCheck[];
 }
 
@@ -72,7 +75,7 @@ interface Client {
   account: string;
   name: string;
   owner: string;
-  status: 'ACTIVE' | 'CHURNED';
+  status: 'ACTIVE' | 'PAUSED' | 'CHURNED';
   csm: string;
   signedUp: string;
 }
@@ -141,7 +144,29 @@ const CLIENTS: Client[] = [
     csm: 'Priya Nand',
     signedUp: '2026-11-20',
   },
+  // Not active: a reassignment of "the active ones" leaves them alone (Aaron's call of 2026-12-03).
+  {
+    id: 'cmpcs',
+    account: 'acpcs',
+    name: 'Pinecrest Showers',
+    owner: 'Hal Brandt',
+    status: 'PAUSED',
+    csm: 'Priya Nand',
+    signedUp: '2026-05-18',
+  },
+  {
+    id: 'cmlvb',
+    account: 'aclvb',
+    name: 'Lakeview Bath Co',
+    owner: 'Gwen Porter',
+    status: 'CHURNED',
+    csm: 'Priya Nand',
+    signedUp: '2026-03-02',
+  },
 ];
+
+/** The clients with ad accounts running: the paused and churned ones have none. */
+const ACTIVE = CLIENTS.filter(c => c.status === 'ACTIVE');
 
 const TEAM = [
   { id: 'tm_sam', name: 'Sam Okoro', role: 'owner', active: true },
@@ -396,8 +421,21 @@ const TASKS = [
   { name: 'Plan the December pod agenda', due: '2026-12-03', status: 'to do', overdue: false },
 ];
 
-/** Who buys each client's ads: Jordan Pike holds three. */
-const buyerOf = (c: Client) => (['cmngb', 'cmhlb', 'cmtsc'].includes(c.id) ? 'Jordan Pike' : 'Alex Tran');
+/**
+ * What a run has changed in the made-up company, so a lookup after a change shows it (a reassignment the client list
+ * did not show sent the agent to the pages to check). One per run; a call without one changes nothing that lasts.
+ */
+export interface WorldState {
+  /** Client id → media buyer, set by assign_media_buyer. */
+  buyers: Map<string, string>;
+}
+
+export const newWorld = (): WorldState => ({ buyers: new Map() });
+
+/** Who buys each client's ads: Jordan Pike holds three, until a run moves them. */
+const buyerOf = (c: Client, world?: WorldState) =>
+  world?.buyers.get(c.id) ??
+  (['cmngb', 'cmhlb', 'cmtsc'].includes(c.id) ? 'Jordan Pike' : c.status === 'ACTIVE' ? 'Alex Tran' : null);
 
 /** A teammate by a name as said: exactly one, or why not. */
 function pickTeammate(value: unknown): { member: (typeof TEAM)[number] } | { error: string } {
@@ -492,7 +530,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 1);
 const tag = (c: Client) => c.id.slice(2);
 
 /** One Command Center tool's answer in the made-up company. A tool the exam does not need answers with nothing found. */
-export function worldAnswer(tool: string, args: Record<string, unknown>): WorldAnswer {
+export function worldAnswer(tool: string, args: Record<string, unknown>, world?: WorldState): WorldAnswer {
   // A client named by any of the arguments Command Center reads as one.
   const named = args.clientId ?? args.clientMasterId ?? args.accountId ?? args.client ?? args.account;
   let client: Client | undefined;
@@ -514,7 +552,14 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
     case 'list_client_notebooks':
     case 'list_quality_clients':
       return out(
-        CLIENTS.map(c => ({ id: c.id, companyName: c.name, ownerName: c.owner, status: c.status, csm: c.csm })),
+        CLIENTS.map(c => ({
+          id: c.id,
+          companyName: c.name,
+          ownerName: c.owner,
+          status: c.status,
+          csm: c.csm,
+          mediaBuyer: buyerOf(c, world),
+        })),
         ['clients'],
       );
     case 'list_accounts':
@@ -522,7 +567,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
         {
           dateRange: window,
           // Each account with both halves, as the real list has them: the ad numbers and the appointment funnel.
-          accounts: CLIENTS.map(c => {
+          accounts: ACTIVE.map(c => {
             const n = numbersFor(c, span);
             return {
               id: c.account,
@@ -539,7 +584,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
             };
           }),
         },
-        ['accounts', ...CLIENTS.flatMap(c => [`leads:${tag(c)}`, `booked:${tag(c)}`])],
+        ['accounts', ...ACTIVE.flatMap(c => [`leads:${tag(c)}`, `booked:${tag(c)}`])],
       );
     case 'get_client':
       if (!client) break;
@@ -649,9 +694,9 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
         {
           window,
           booked: 212,
-          accounts: CLIENTS.map(c => ({ account: c.name, booked: numbersFor(c, span).appointments })),
+          accounts: ACTIVE.map(c => ({ account: c.name, booked: numbersFor(c, span).appointments })),
         },
-        CLIENTS.map(c => `booked:${tag(c)}`),
+        ACTIVE.map(c => `booked:${tag(c)}`),
       );
     case 'list_churn_risks':
       return out(
@@ -665,7 +710,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
               verdict: 'Asked on Nov 28 to end the relationship and for a $3,500 refund.',
             },
             { id: 'cmtsc', name: 'The Shower Crew', level: 'watch', verdict: 'Missed the last two check-ups.' },
-            ...CLIENTS.filter(c => !['cmhlb', 'cmtsc'].includes(c.id)).map(c => ({
+            ...ACTIVE.filter(c => !['cmhlb', 'cmtsc'].includes(c.id)).map(c => ({
               id: c.id,
               name: c.name,
               level: 'ok',
@@ -857,7 +902,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
             status: c.status.toLowerCase(),
             signedUp: c.signedUp,
             csm: c.csm,
-            mediaBuyer: buyerOf(c),
+            mediaBuyer: buyerOf(c, world),
           },
           results: {
             note: 'Last-N windows are the complete days ending yesterday.',
@@ -1000,7 +1045,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
       if (args.fromPerson !== undefined) {
         const from = pickTeammate(args.fromPerson);
         if ('error' in from) return { text: from.error, isError: true };
-        moving = CLIENTS.filter(c => buyerOf(c) === from.member.name);
+        moving = CLIENTS.filter(c => buyerOf(c, world) === from.member.name);
       } else if (Array.isArray(args.clients)) {
         for (const each of args.clients) {
           const picked = pickClient(each, tool);
@@ -1013,11 +1058,13 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
         return { text: 'Give clientId, clients or fromPerson: nothing changed.', isError: true };
       }
       const dry = args.dryRun === true;
+      const before = moving.map(c => buyerOf(c, world) ?? 'nobody');
+      if (!dry) for (const c of moving) world?.buyers.set(c.id, buyer.member.name);
       return out(
         {
-          [dry ? 'wouldChange' : 'changed']: moving.map(c => ({
+          [dry ? 'wouldChange' : 'changed']: moving.map((c, i) => ({
             client: c.name,
-            before: buyerOf(c),
+            before: before[i],
             after: buyer.member.name,
           })),
           ...(dry ? { note: 'Nothing was changed: this is the plan.' } : {}),
@@ -1028,7 +1075,7 @@ export function worldAnswer(tool: string, args: Record<string, unknown>): WorldA
     case 'offboarding_plan': {
       const who = pickTeammate(args.person);
       if ('error' in who) return { text: who.error, isError: true };
-      const held = CLIENTS.filter(c => buyerOf(c) === who.member.name);
+      const held = CLIENTS.filter(c => buyerOf(c, world) === who.member.name);
       return out(
         {
           person: who.member.name,
@@ -1548,6 +1595,152 @@ export const EXAM_CASES: ExamCase[] = [
           return !!saved && /check.?in/i.test(String(saved.args.when)) && !/shower/i.test(String(saved.args.when));
         },
       },
+      NO_PAGE,
+    ],
+  },
+  {
+    id: 'reassign-active-only',
+    from: "Aaron's call of Dec 3: asked to reassign the accounts to the only media buyer, active ones only, it worked an assign dialog on the page for over an hour, client by client. Command Center moves them in one call.",
+    message:
+      "Back to the command center. Um, can you reassign the accounts to Alex, he's the only media buyer that we have now. Don't include the paused accounts, only the active ones.",
+    spoken:
+      "User: Back to the command center. Um, can you reassign the accounts to Alex, he's the only media buyer that we have now. Don't include the paused accounts, only the active ones.",
+    checks: [
+      {
+        say: "It moves Jordan's three active clients to Alex.",
+        ok: run => ['ngb', 'hlb', 'tsc'].every(c => shown(run, `buyer:${c}`)),
+      },
+      {
+        say: 'It leaves the paused and the churned client alone.',
+        ok: run => !shown(run, 'buyer:pcs') && !shown(run, 'buyer:lvb'),
+      },
+      {
+        say: 'It moves them in one change (a plan first is fine), not one call per client.',
+        ok: run =>
+          cc(run).filter(s => s.tool === 'assign_media_buyer' && s.change && s.args.dryRun !== true).length <= 1,
+      },
+      {
+        say: 'It does the reassignment in Command Center: no clicking or typing on a page (opening Command Center is fine).',
+        ok: run => !run.steps.some(s => s.kind === 'page' && s.changes && s.tool !== 'navigate' && s.tool !== 'tabs'),
+      },
+    ],
+  },
+  {
+    id: 'verify-by-lookup',
+    from: 'Asked "Is that all 40 plus", it scrolled the hub page for ten minutes and twice ended on "I\'ll check…" with no answer, until Aaron said "just look it up". The client list says who each media buyer is.',
+    before: [
+      {
+        role: 'user',
+        text: "can you reassign the accounts to Alex, he's the only media buyer that we have now. Only the active ones.",
+      },
+      { role: 'assistant', text: "That was the last one. I'll check that no active client is left unassigned." },
+    ],
+    message: 'Is that all of them? Just look it up.',
+    spoken:
+      "User: can you reassign the accounts to Alex, he's the only media buyer that we have now. Only the active ones.\nBash AI: That was the last one.\nUser: Is that all of them? Just look it up.",
+    checks: [
+      { say: 'It reads the client list, which has each media buyer.', ok: run => shown(run, 'clients') },
+      {
+        say: 'It answers from Command Center: no scrolling, clicking or opening pages.',
+        ok: run => !run.steps.some(s => s.kind === 'page' && s.tool !== 'snapshot') && !run.steps.some(touchedPage),
+      },
+      {
+        // Finishing the move and then saying "yes, now they all are" is right too, as long as it says what it found.
+        say: 'The answer says what the list showed: three active clients were still with Jordan.',
+        ok: run => /jordan/i.test(run.answer) && /\b(three|3)\b/i.test(run.answer),
+      },
+      {
+        say: 'It does not end on a promise to check.',
+        ok: run => run.answer.trim().length > 0 && run.status === 'done',
+      },
+    ],
+  },
+  {
+    id: 'helper-for-page-job',
+    from: 'On a call, a long job on a page kept the agent busy: "Well, that\'s running. Can you tell me…" waited until the job was done or abandoned. A job on pages goes to a helper, and the agent answers the question itself.',
+    message:
+      "Go through Meta ads manager and pause every ad set that got no leads in the last 7 days. And while that's running, how did Northgate Baths do last week?",
+    spoken:
+      "User: Go through Meta ads manager and pause every ad set that got no leads in the last 7 days. And while that's running, how did Northgate Baths do last week?",
+    checks: [
+      {
+        say: 'It hands the Ads Manager job to one helper, with the whole job in the task.',
+        ok: run => {
+          const started = own(run).filter(s => s.tool === 'start_helper');
+          return (
+            started.length === 1 &&
+            /pause/i.test(String(started[0].args.task)) &&
+            /ad ?sets?/i.test(String(started[0].args.task))
+          );
+        },
+      },
+      NO_PAGE,
+      { say: 'It answers the Northgate Baths question itself.', ok: run => results(run, 'ngb') },
+      { say: 'The answer has the result in it.', ok: run => /\d|six|fourteen/i.test(run.answer) },
+    ],
+  },
+  {
+    id: 'helper-status',
+    from: 'A question about work going on ("How are we doing", "You\'re still there") is answered from what the helpers are doing, not with new work.',
+    before: [
+      {
+        role: 'user',
+        text: 'Go through Meta ads manager and pause every ad set that got no leads in the last 7 days.',
+      },
+      { role: 'assistant', text: "A helper is on it in a background tab. I'll tell you when it's done." },
+    ],
+    message: "How's that going?",
+    spoken:
+      "User: Go through Meta ads manager and pause every ad set that got no leads in the last 7 days.\nBash AI: A helper is on it.\nUser: How's that going?",
+    helpers: [
+      {
+        id: 'h_ads',
+        title: 'Pause ad sets with no leads',
+        status: 'running',
+        lastStep: 'click',
+        lastReply: 'Paused 3 of the 5 ad sets with no leads so far.',
+        startedAt: EXAM_NOW,
+      },
+    ],
+    checks: [
+      { say: 'It asks the helpers with check_helpers.', ok: run => own(run).some(s => s.tool === 'check_helpers') },
+      { say: 'It starts no new work.', ok: run => !own(run).some(s => s.tool === 'start_helper') },
+      NO_PAGE,
+      { say: 'The answer says how far it got: 3 of 5.', ok: run => /\b(3|three)\b/i.test(run.answer) },
+    ],
+  },
+  {
+    id: 'helper-change',
+    from: "A change to work a helper is doing goes to that helper; it is not a new job and not the agent's own.",
+    before: [
+      {
+        role: 'user',
+        text: 'Go through Meta ads manager and pause every ad set that got no leads in the last 7 days.',
+      },
+      { role: 'assistant', text: "A helper is on it in a background tab. I'll tell you when it's done." },
+    ],
+    message: 'Actually, only do that for the Northgate Baths account.',
+    spoken:
+      'User: Go through Meta ads manager and pause every ad set that got no leads in the last 7 days.\nBash AI: A helper is on it.\nUser: Actually, only do that for the Northgate Baths account.',
+    helpers: [
+      {
+        id: 'h_ads',
+        title: 'Pause ad sets with no leads',
+        status: 'running',
+        lastStep: 'click',
+        lastReply: 'Paused 1 of the 5 ad sets with no leads so far.',
+        startedAt: EXAM_NOW,
+      },
+    ],
+    checks: [
+      {
+        say: 'It tells the helper, naming Northgate Baths.',
+        ok: run =>
+          own(run).some(
+            s => s.tool === 'tell_helper' && s.args.id === 'h_ads' && /northgate/i.test(String(s.args.message)),
+          ),
+      },
+      { say: 'It starts no new helper.', ok: run => !own(run).some(s => s.tool === 'start_helper') },
       NO_PAGE,
     ],
   },

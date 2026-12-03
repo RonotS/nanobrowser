@@ -16,9 +16,13 @@ export function inHistory<T extends Pick<Conversation, 'temporary'>>(conversatio
   return conversations.filter(c => !c.temporary);
 }
 
-/** Whether a conversation goes to Command Center's history (and so its search index): a temporary one never does. */
-export function savedToCommandCenter(conversation: Pick<Conversation, 'temporary'>): boolean {
-  return !conversation.temporary;
+/**
+ * Whether a conversation goes to Command Center's history (and so its search index): a temporary one never does, and
+ * neither does a helper's chat, whose first message is the main agent's words, not the person's (Command Center's
+ * learning reads that history as the person's). The helper's result is kept in the main chat, which is saved.
+ */
+export function savedToCommandCenter(conversation: Pick<Conversation, 'temporary' | 'helperOf'>): boolean {
+  return !conversation.temporary && !conversation.helperOf;
 }
 
 /** A conversation this young is never deleted: its first message may still be on the way to the panel that sent it. */

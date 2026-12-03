@@ -11,6 +11,7 @@ import { t, useLanguage } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import en from '@src/ui/locales/en.json';
 import { SmoothMarkdown } from './SmoothText';
+import { Markdown } from './Markdown';
 import { Activity, phaseOf } from './Activity';
 import { messageTime, messageTimeFull } from './message-time';
 import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, PencilIcon, RestartIcon } from '@src/ui/icons';
@@ -24,6 +25,8 @@ export interface MessageActions {
   /** Runs the conversation again from a user's message, as a new branch. */
   restart(entryId: string): void;
   retry(): void;
+  /** Shows another conversation (a helper's chat), in its own tab when it has one. */
+  openChat?(conversationId: string, tabId?: number): void;
 }
 
 type AssistantEntry = Extract<DisplayEntry, { kind: 'assistant' }>;
@@ -271,6 +274,7 @@ function ItemView({
     );
   }
   if (item.kind === 'download') return <SavedFile name={item.name} downloadId={item.downloadId} bytes={item.bytes} />;
+  if (item.kind === 'helper') return <HelperCard item={item} open={actions?.openChat} />;
   if (item.kind === 'media') return <GeneratedMedia item={item} />;
   return <RunView item={item} now={now} streaming={streaming} live={live} settled={settled} />;
 }
@@ -340,6 +344,42 @@ function GeneratedMedia({ item }: { item: Extract<DisplayEntry, { kind: 'media' 
  * A file the agent saved: its name, Open and Show in folder. The two buttons need Chrome's downloads permissions; while
  * either is not allowed they are not shown, and they never ask for it.
  */
+/** A helper's end (or its question) in the main chat: its job, how it ended, its answer, and Open for its own chat. */
+function HelperCard({
+  item,
+  open,
+}: {
+  item: Extract<DisplayEntry, { kind: 'helper' }>;
+  open?: (conversationId: string, tabId?: number) => void;
+}) {
+  const tone =
+    item.status === 'done'
+      ? 'text-emerald-700 dark:text-emerald-300'
+      : item.status === 'awaiting_user'
+        ? 'text-amber-700 dark:text-amber-300'
+        : item.status === 'failed'
+          ? 'text-red-700 dark:text-red-300'
+          : 'text-nb-muted';
+  return (
+    <div className="flex flex-col gap-1 rounded-xl border border-nb-border bg-nb-bg px-2.5 py-1.5 text-xs shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-nb-fg">{t('helper.title', { title: item.title })}</span>
+        <span className={tone}>{t(`status.${item.status}`)}</span>
+        {open ? (
+          <button type="button" className={`${action} ml-auto`} onClick={() => open(item.helperId, item.tabId)}>
+            {t('helper.open')}
+          </button>
+        ) : null}
+      </div>
+      {item.text ? (
+        <div className="text-sm text-nb-fg">
+          <Markdown text={item.text} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SavedFile({ name, downloadId, bytes }: { name: string; downloadId: number; bytes: number }) {
   const granted = useGrantedPermissions();
   return (

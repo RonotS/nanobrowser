@@ -25,6 +25,8 @@ import {
   commandCenterFetch,
   commandCenterStorage,
   freshBrief,
+  freshCommandCenter,
+  FRESH_CONNECTION_MS,
   NO_EXTRAS,
   readAdVideoGuide,
   readVideoOptions,
@@ -53,6 +55,26 @@ import { GENERATE_IMAGE, GENERATE_VIDEO, mediaAgentTools, mediaRequest } from '@
 import { extensionOf, generateImages, generateVideo } from '@src/llm/media';
 import type { MediaFile } from '@src/llm/media';
 import { toDisplay } from '@src/agent/display';
+import {
+  CHECK_HELPERS,
+  checkStartHelper,
+  checkTellHelper,
+  HELPER_RUN_PROMPT,
+  HELPER_TOOLS,
+  helperAgentTools,
+  helperEndNote,
+  helperFollowUp,
+  HELPERS_PROMPT,
+  helpersReport,
+  helperChatTitle,
+  helperTaskMessage,
+  jobTitle,
+  MAX_RUNNING_HELPERS,
+  START_HELPER,
+  STOP_HELPER,
+  waitingText,
+} from '@src/agent/helpers';
+import type { HelperView } from '@src/agent/helpers';
 import {
   activeBranch,
   appendEntry,
@@ -90,7 +112,7 @@ import type {
   RunStatus,
 } from '@src/store/types';
 import { EMPTY_GUARDS, UNFINISHED, ZERO_USAGE, addUsage } from '@src/store/types';
-import type { AttachmentRef, PanelCommand, PanelEventBody } from '@src/ui/protocol';
+import type { AttachmentRef, DisplayEntry, HelperItem, PanelCommand, PanelEventBody } from '@src/ui/protocol';
 import { createAgentSession, layerPort } from './agent-session';
 import { TabScope } from './bindings';
 import { PageBorder, injectBorder, listenForBorder } from './border';
@@ -157,6 +179,8 @@ export class RunManager {
   readonly cursor: PageCursor;
   /** Messages typed while the agent works: one queue per conversation, in the worker. */
   #queues = new Map<string, QueuedMessage[]>();
+  /** App notes for a working run, taken at its next turn (a helper's result for the main agent). */
+  #notes = new Map<string, string[]>();
   /** The open panels, for what goes to one tab's panel only (a selection). */
   readonly connections = new Set<PanelConnection>();
   /** Selections for a tab whose panel is not open yet, delivered when it subscribes. */
@@ -309,6 +333,8 @@ export class RunManager {
       if (open && prompt && !(await this.#inView(conversationId))) {
         await notifyNeeds(prompt, (await this.scope.tabsOf(conversationId))[0]);
       }
+      // A helper that waits on the person says so in its main chat.
+      if (open) await this.#helperNews(conversationId, 'awaiting_user').catch(() => undefined);
     }
   }
 
@@ -343,7 +369,8 @@ export class RunManager {
   }
 
   /** The conversation's layer session for a run, holding the tabs bound to it. */
-  async #openSession(conversationId: string): Promise<Session> {
+  /** A helper's session (`background`) never brings its tabs forward: the person is on the main chat's tabs. */
+  async #openSession(conversationId: string, background = false): Promise<Session> {
     const controller = await controllerReady;
     await this.permissions.ready();
     const session = createAgentSession(controller, {
@@ -352,8 +379,9 @@ export class RunManager {
       // The watching rule: a tab becomes visible only while the user is on the conversation's tabs.
       // The view follows the agent while the person is on one of its tabs, and always with "Show what Bash AI is doing".
       reveal: async () =>
-        ((await settingsStorage.get()) ?? DEFAULT_SETTINGS).followAgent !== false ||
-        this.scope.watching(conversationId),
+        !background &&
+        (((await settingsStorage.get()) ?? DEFAULT_SETTINGS).followAgent !== false ||
+          this.scope.watching(conversationId)),
       onTabJoined: (tabId, how) => {
         if (how === 'shared') return;
         void (async () => {
@@ -559,9 +587,10 @@ export class RunManager {
   async handle(connection: PanelConnection, command: PanelCommand): Promise<void> {
     switch (command.type) {
       case 'subscribe':
-        // A panel opened: the brief is read again when it is old, so a chat or a voice call started from it has what
-        // Command Center learned since (not waited for).
-        void freshBrief();
+        // A panel opened: what Command Center offers (models, tools) is read again when the copy is more than 15 minutes
+        // old, and the brief when it is more than ten, so a chat or a voice call started from it has what Command
+        // Center added or learned since (not waited for).
+        void freshCommandCenter().finally(() => void freshBrief());
         return this.#subscribe(connection, command.tabId, command.conversationId, command.sinceSeq);
       case 'send':
         return this.#send(connection, command);
@@ -879,6 +908,7 @@ export class RunManager {
       prompts: this.broker.promptsOf(conversationId),
       streaming: this.journal.streaming(conversationId),
       ...(live ? { live } : {}),
+      helpers: await this.#runningHelpers(conversationId),
     };
   }
 
@@ -920,7 +950,9 @@ export class RunManager {
       }
     }
     if (!conversation) {
-      // A new conversation starts from a fresh brief (a short wait at most): the lessons from earlier chats are in it.
+      // A new conversation starts from a fresh copy of Command Center's tools and models and a fresh brief (a short wait
+      // at most for each): the tools added since and the lessons from earlier chats are in it.
+      await freshCommandCenter(FRESH_CONNECTION_MS, 2_500);
       await freshBrief();
       conversation = await createConversation({
         mode: command.mode,
@@ -1118,6 +1150,7 @@ export class RunManager {
     if (call.toolName === CC_READ || call.toolName === CC_ACTION) {
       return this.#commandCenterTool(conversationId, call, signal, wrap);
     }
+    if (HELPER_TOOLS.has(call.toolName)) return this.#helperTool(conversationId, call);
     if (call.toolName === GENERATE_IMAGE || call.toolName === GENERATE_VIDEO) {
       return this.#generateMedia(conversationId, call, signal);
     }
@@ -1799,6 +1832,7 @@ export class RunManager {
     await putRun(record);
     const conversation = await updateConversation(record.conversationId, { status });
     this.emit(record.conversationId, { type: 'run_status', status, reason, startedAt: record.startedAt });
+    if (conversation?.helperOf) void this.#emitHelpers(conversation.helperOf);
     await this.scope.status(record.conversationId, status, conversation?.title ?? '');
     void this.border.status(record.conversationId, status).catch(() => undefined);
     void this.cursor.status(record.conversationId, status).catch(() => undefined);
@@ -1862,10 +1896,15 @@ export class RunManager {
           void runStarted(record.model, model.reasoning, conversation.mode, model.profile.vision, this.#runs.size > 1);
         }
         this.#modes.set(conversationId, conversation.mode);
-        const session = await this.#openSession(conversationId);
+        const session = await this.#openSession(conversationId, !!conversation.helperOf);
         record.tabs = session.tabIds();
         const commandCenter = await this.#commandCenterSetup();
-        const tools = toolsForRun({ vision: model.profile.vision, agentTools: commandCenter.agentTools });
+        // The main agent can hand jobs to helpers; a helper gets its own rules instead, and no helpers of its own.
+        const helper = !!conversation.helperOf;
+        const tools = toolsForRun({
+          vision: model.profile.vision,
+          agentTools: [...commandCenter.agentTools, ...(helper ? [] : helperAgentTools())],
+        });
         const port = layerPort(session, this.border, this.cursor);
         const loop = new AgentLoop({
           conversationId,
@@ -1876,7 +1915,9 @@ export class RunManager {
             responseLanguage: settings.responseLanguage,
             tools: tools.map(t => t.name),
             customInstructions: settings.customInstructions,
-            commandCenter: commandCenter.prompt,
+            commandCenter: [commandCenter.prompt, helper ? HELPER_RUN_PROMPT : HELPERS_PROMPT]
+              .filter(Boolean)
+              .join('\n\n'),
           }),
           tools,
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
@@ -1895,6 +1936,7 @@ export class RunManager {
             if (queue.length) this.#emitQueue(conversationId);
             return queue.map(q => q.text);
           },
+          takeNotes: () => this.#notes.get(conversationId)?.splice(0) ?? [],
         });
         const active = this.#runs.get(conversationId);
         if (active?.runId === runId) active.loop = loop;
@@ -1931,8 +1973,14 @@ export class RunManager {
         this.#runs.delete(conversationId);
         this.#records.delete(conversationId);
         this.broker.withdrawAll(conversationId);
+        // Notes that came after the run's last turn (a helper's result) stay in the chat for its next run.
+        for (const text of this.#notes.get(conversationId)?.splice(0) ?? []) {
+          await new RunWriter(conversationId, runId).appNote(text).catch(() => undefined);
+        }
         // When a run ends the debugger is detached; the next run attaches again and starts fresh.
         await this.#closeSession(conversationId);
+        // A helper's end goes to its main chat: the card, and the result for the main agent.
+        if (conversation.helperOf) await this.#helperNews(conversationId, record.status).catch(() => undefined);
         // A message queued as the run was ending is sent now, as the next message. Stop gave the queue back already.
         if (!controller.signal.aborted) await this.#sendQueued(conversationId);
         // `/compact` that reached the run after its last turn is done now.
@@ -1963,6 +2011,212 @@ export class RunManager {
     this.#launch(conversationId);
   }
 
+  // --- Helpers (src/agent/helpers.ts) ------------------------------------------------------------------------------
+
+  /** The main agent's helper tools; a helper has none. */
+  async #helperTool(leadId: string, call: ToolCallRequest): Promise<{ text: string; isError: boolean }> {
+    const lead = await getConversation(leadId);
+    if (!lead || lead.helperOf) return { text: `error: ${call.toolName} is not available to a helper.`, isError: true };
+    if (call.toolName === START_HELPER) return this.#startHelper(lead, call.input);
+    if (call.toolName === CHECK_HELPERS) {
+      const helpers = (await this.#helpersOf(leadId)).slice(-10);
+      return { text: helpersReport(await Promise.all(helpers.map(h => this.#helperView(h)))), isError: false };
+    }
+    if (call.toolName === STOP_HELPER) {
+      const id = String((call.input as { id?: unknown } | undefined)?.id ?? '').trim();
+      const helper = await this.#helperOf(leadId, id);
+      if (!helper) return noHelper(id);
+      const title = jobTitle(helper.title);
+      if (!this.#runs.has(helper.id)) {
+        return {
+          text: `stop_helper · helper ${helper.id} ("${title}") is not working; nothing to stop.`,
+          isError: false,
+        };
+      }
+      this.#stop(helper.id);
+      return { text: `stop_helper · helper ${helper.id} ("${title}") was stopped.`, isError: false };
+    }
+    return this.#tellHelper(leadId, call.input);
+  }
+
+  async #startHelper(lead: Conversation, input: unknown): Promise<{ text: string; isError: boolean }> {
+    const check = checkStartHelper(input);
+    if (!check.ok) return { text: `error INVALID_ARGUMENT (no helper started)\n${check.reason}`, isError: true };
+    const busy = await this.#busyHelpers(lead.id);
+    if (busy) return busy;
+    const { title, task } = check.args;
+    const pair = await livePair(lead.id);
+    const helper = await createConversation({
+      mode: lead.mode,
+      title: helperChatTitle(title),
+      helperOf: lead.id,
+      ...(lead.temporary ? { temporary: true } : {}),
+    });
+    // It works on the main chat's model, and keeps it.
+    if (pair) await setLive(helper.id, pair);
+    const tabId = await this.#helperTab(lead.id);
+    if (tabId !== null) await this.scope.add(helper.id, tabId, 'agent');
+    await appendEntry(helper.id, {
+      type: 'message',
+      message: { role: 'user', parts: [{ type: 'text', text: helperTaskMessage(title, task) }] },
+    });
+    this.#launch(helper.id);
+    void this.#emitHelpers(lead.id);
+    return {
+      text: `start_helper · helper ${helper.id} started on "${title}" in a background tab. Its result comes back to you and to the user when it ends.`,
+      isError: false,
+    };
+  }
+
+  async #tellHelper(leadId: string, input: unknown): Promise<{ text: string; isError: boolean }> {
+    const check = checkTellHelper(input);
+    if (!check.ok) return { text: `error INVALID_ARGUMENT (nothing passed on)\n${check.reason}`, isError: true };
+    const helper = await this.#helperOf(leadId, check.id);
+    if (!helper) return noHelper(check.id);
+    const title = jobTitle(helper.title);
+    const text = helperFollowUp(check.message);
+    // A question the helper waits on is answered with it.
+    const prompts = this.broker.promptsOf(helper.id);
+    const question = prompts.find(p => p.kind === 'ask-input');
+    if (question) {
+      await this.broker.answer(question.id, { outcome: 'continue', data: check.message });
+      return {
+        text: `tell_helper · passed on to helper ${helper.id} ("${title}") as the answer to its question.`,
+        isError: false,
+      };
+    }
+    if (this.#runs.has(helper.id)) {
+      // It reads it at its next step, like a message typed while it works.
+      const queue = this.#queues.get(helper.id) ?? [];
+      queue.push({ id: newId(), text, attachments: [], at: new Date().toISOString() });
+      this.#queues.set(helper.id, queue);
+      this.#emitQueue(helper.id);
+      const waits = prompts.length ? ' It waits for an OK in its chat first; it reads this after that.' : '';
+      return {
+        text: `tell_helper · passed on to helper ${helper.id} ("${title}"); it reads it at its next step.${waits}`,
+        isError: false,
+      };
+    }
+    const busy = await this.#busyHelpers(leadId);
+    if (busy) return busy;
+    await appendEntry(helper.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text }] } });
+    this.#launch(helper.id);
+    void this.#emitHelpers(leadId);
+    return {
+      text: `tell_helper · helper ${helper.id} ("${title}") had ended; it started again with your message.`,
+      isError: false,
+    };
+  }
+
+  /** The refusal when the main chat has as many helpers working as it may, or null. */
+  async #busyHelpers(leadId: string): Promise<{ text: string; isError: boolean } | null> {
+    const working = (await this.#helpersOf(leadId)).filter(h => this.#runs.has(h.id));
+    if (working.length < MAX_RUNNING_HELPERS) return null;
+    return {
+      text: `error TOO_MANY_HELPERS (no helper started)\n${working.length} helpers are working already (${working.map(h => `"${jobTitle(h.title)}"`).join(', ')}). Wait for one to end, stop one, or do this yourself.`,
+      isError: true,
+    };
+  }
+
+  /** The main chat's helpers, oldest first. */
+  async #helpersOf(leadId: string): Promise<Conversation[]> {
+    return (await listConversations()).filter(c => c.helperOf === leadId).reverse();
+  }
+
+  async #helperOf(leadId: string, id: string): Promise<Conversation | null> {
+    const helper = id ? await getConversation(id) : undefined;
+    return helper?.helperOf === leadId ? helper : null;
+  }
+
+  async #helperView(helper: Conversation, status?: RunStatus): Promise<HelperView> {
+    const now = status ?? this.#records.get(helper.id)?.status ?? helper.status;
+    const replies = toDisplay(await activeBranch(helper.id)).filter(
+      (e): e is Extract<DisplayEntry, { kind: 'assistant' }> => e.kind === 'assistant',
+    );
+    const lastReply = [...replies]
+      .reverse()
+      .find(e => e.text.trim())
+      ?.text.trim();
+    const lastStep = replies.at(-1)?.tools.at(-1)?.tool;
+    const prompt = this.broker.promptsOf(helper.id).at(-1);
+    return {
+      id: helper.id,
+      title: jobTitle(helper.title),
+      status: now,
+      startedAt: helper.createdAt,
+      ...(now === 'awaiting_user' && prompt ? { waitingOn: waitingText(prompt.kind, prompt.data) } : {}),
+      ...(lastStep ? { lastStep } : {}),
+      ...(lastReply ? { lastReply } : {}),
+    };
+  }
+
+  /** The main chat's helpers that have not ended, for its panels. */
+  async #runningHelpers(leadId: string): Promise<HelperItem[]> {
+    if (!this.#runs.size) return [];
+    const out: HelperItem[] = [];
+    for (const helper of await this.#helpersOf(leadId)) {
+      if (!this.#runs.has(helper.id)) continue;
+      const [tabId] = await this.scope.tabsOf(helper.id);
+      out.push({
+        id: helper.id,
+        title: jobTitle(helper.title),
+        status: this.#records.get(helper.id)?.status ?? helper.status,
+        ...(tabId !== undefined ? { tabId } : {}),
+      });
+    }
+    return out;
+  }
+
+  async #emitHelpers(leadId: string): Promise<void> {
+    this.emit(leadId, { type: 'helpers', items: await this.#runningHelpers(leadId) });
+  }
+
+  /** A new background tab for a helper, in the window of the main chat's tabs. */
+  async #helperTab(leadId: string): Promise<number | null> {
+    const [first] = await this.scope.tabsOf(leadId);
+    const near = first !== undefined ? await chrome.tabs.get(first).catch(() => null) : null;
+    const tab = await chrome.tabs
+      .create({ active: false, url: 'about:blank', ...(near ? { windowId: near.windowId } : {}) })
+      .catch(() => null);
+    return tab?.id ?? null;
+  }
+
+  /**
+   * A helper ended, or waits on the person: a card in its main chat (Open shows the helper's chat), and the news for
+   * the main agent, at its next step when it works or in the chat for its next run. A tab the helper never used (it
+   * only read Command Center) is closed when it ends.
+   */
+  async #helperNews(helperId: string, status: RunStatus): Promise<void> {
+    const helper = await getConversation(helperId);
+    const leadId = helper?.helperOf;
+    if (!helper || !leadId || !(await getConversation(leadId))) return;
+    const view = await this.#helperView(helper, status);
+    const text = (status === 'awaiting_user' ? view.waitingOn : view.lastReply) ?? '';
+    if (status !== 'awaiting_user') await this.#closeBlankTabs(helperId);
+    const [tabId] = await this.scope.tabsOf(helperId);
+    const data = { helperId, title: view.title, status, text, ...(tabId !== undefined ? { tabId } : {}) };
+    const entry = await appendEntry(leadId, { type: 'ui', kind: 'helper', data });
+    this.emit(leadId, { type: 'message_end', entry: { kind: 'helper', id: entry.id, ...data, at: entry.at } });
+    const note = helperEndNote({ id: helperId, title: view.title, status, text });
+    if (this.#runs.has(leadId)) {
+      this.#notes.set(leadId, [...(this.#notes.get(leadId) ?? []), note]);
+    } else {
+      await new RunWriter(leadId, '').appNote(note);
+      void this.saveHistory(leadId);
+    }
+    await this.#emitHelpers(leadId);
+  }
+
+  async #closeBlankTabs(helperId: string): Promise<void> {
+    for (const tabId of await this.scope.tabsOf(helperId)) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const url = tab ? tab.url || tab.pendingUrl || '' : null;
+      if (url !== 'about:blank' && url !== '') continue;
+      await this.scope.remove(helperId, tabId);
+      await chrome.tabs.remove(tabId).catch(() => undefined);
+    }
+  }
+
   async #notice(conversationId: string, text: string, tone: 'info' | 'warn' | 'error'): Promise<void> {
     const entry = await appendEntry(conversationId, { type: 'ui', kind: 'notice', data: { text, tone } });
     this.emit(conversationId, {
@@ -1970,6 +2224,13 @@ export class RunManager {
       entry: { kind: 'notice', id: entry.id, text, tone, at: entry.at },
     });
   }
+}
+
+function noHelper(id: string): { text: string; isError: boolean } {
+  return {
+    text: `error NOT_FOUND\nThis chat has no helper ${id ? `with the id ${quote(id, 60)}` : 'by that id'}; check_helpers lists them.`,
+    isError: true,
+  };
 }
 
 export function isUnfinished(status: RunStatus): boolean {

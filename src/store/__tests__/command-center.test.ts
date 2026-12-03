@@ -522,6 +522,114 @@ describe('a fresh brief when a conversation starts', () => {
   });
 });
 
+describe('a fresh copy of what Command Center offers (2026-12-03)', () => {
+  type Saved = { tools: { name: string }[]; defaultModel?: { name: string }; syncedAt: string; accessToken: string };
+  /** Command Center after a deploy: a new company model and a new tool. */
+  const deployed =
+    (calls: string[], meStatus: () => number = () => 200) =>
+    async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(BASE, '');
+      calls.push(path);
+      if (path === '/api/oauth/token') {
+        return Response.json({ access_token: 'ks_oauth_at_new', refresh_token: 'ks_oauth_rt_1', expires_in: 43_200 });
+      }
+      if (path === '/api/ai-browser/me') {
+        const status = meStatus();
+        if (status !== 200) return Response.json({ error: 'invalid_token' }, { status });
+        return Response.json({
+          user: connection().user,
+          models: [{ provider: 'claude', name: 'claude-opus-5-5' }],
+          defaultModel: { provider: 'claude', name: 'claude-opus-5-5' },
+          defaultReasoning: 'xhigh',
+        });
+      }
+      if (path === '/api/mcp') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+        expect(body.method).toBe('tools/list');
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tools: [{ name: 'assign_media_buyer', description: 'Sets the media buyer.' }] },
+        });
+      }
+      if (path === '/api/ai-browser/knowledge') return Response.json({ brief: 'brief', tools: [], at: AT_NOW });
+      return new Response('unexpected', { status: 404 });
+    };
+
+  it('reads the models and tools again when the copy is older than 15 minutes, even with a brief read just now', async () => {
+    // The brief is read every ten minutes on its own; before this fix that kept the old models and tools for 12 hours.
+    const data = stubChrome({
+      'kai.commandCenter': connection({
+        syncedAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+        knowledge: { brief: 'old brief', tools: [], at: AT_NOW },
+      }),
+    });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', deployed(calls));
+    const { freshCommandCenter } = await import('../command-center');
+    await freshCommandCenter();
+    const saved = data['kai.commandCenter'] as Saved;
+    expect(saved.tools.map(t => t.name)).toEqual(['assign_media_buyer']);
+    expect(saved.defaultModel?.name).toBe('claude-opus-5-5');
+    expect(Date.now() - Date.parse(saved.syncedAt)).toBeLessThan(5_000);
+    // The access token there was is used: no renewal.
+    expect(calls).not.toContain('/api/oauth/token');
+    expect(saved.accessToken).toBe('ks_oauth_at_old');
+  });
+
+  it('asks nothing when the copy is recent, unless told to read now (a reload of the extension)', async () => {
+    stubChrome({ 'kai.commandCenter': connection({ syncedAt: new Date(Date.now() - 5 * 60_000).toISOString() }) });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', deployed(calls));
+    const { freshCommandCenter } = await import('../command-center');
+    await freshCommandCenter();
+    expect(calls).toEqual([]);
+    await freshCommandCenter(0);
+    expect(calls).toContain('/api/ai-browser/me');
+  });
+
+  it('renews the sign-in when Command Center refuses the token, and keeps the old copy when it is down', async () => {
+    const data = stubChrome({
+      'kai.commandCenter': connection({ syncedAt: new Date(Date.now() - 60 * 60_000).toISOString() }),
+    });
+    const calls: string[] = [];
+    let first = true;
+    vi.stubGlobal(
+      'fetch',
+      deployed(calls, () => {
+        const status = first ? 401 : 200;
+        first = false;
+        return status;
+      }),
+    );
+    const { freshCommandCenter } = await import('../command-center');
+    await freshCommandCenter();
+    expect(calls.filter(c => c === '/api/oauth/token')).toHaveLength(1);
+    expect((data['kai.commandCenter'] as Saved).tools.map(t => t.name)).toEqual(['assign_media_buyer']);
+
+    vi.resetModules();
+    const down = stubChrome({
+      'kai.commandCenter': connection({ syncedAt: new Date(Date.now() - 60 * 60_000).toISOString() }),
+    });
+    vi.stubGlobal('fetch', async () => new Response('down', { status: 502 }));
+    const again = await import('../command-center');
+    await expect(again.freshCommandCenter()).resolves.toBeUndefined();
+    expect((down['kai.commandCenter'] as Saved).defaultModel?.name).toBe('claude-sonnet-5-5');
+  });
+
+  it('never holds a first message longer than its wait', async () => {
+    stubChrome({ 'kai.commandCenter': connection({ syncedAt: new Date(Date.now() - 60 * 60_000).toISOString() }) });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return deployed([])(url, init);
+    });
+    const { freshCommandCenter } = await import('../command-center');
+    const started = Date.now();
+    await freshCommandCenter(15 * 60_000, 40);
+    expect(Date.now() - started).toBeLessThan(250);
+  });
+});
+
 describe('view as (a developer sees Bash AI as another member)', () => {
   const VIEWED = { id: 'm2', name: 'Zach', role: 'csm' };
   const headerOf = (init?: RequestInit) => new Headers(init?.headers).get('X-Bash-AI-View-As');

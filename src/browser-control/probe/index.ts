@@ -14,6 +14,7 @@ export type {
   ProbeApi,
   ProbeState,
   ScrollInfo,
+  ScrollLink,
   SelectedOption,
 } from './source';
 
