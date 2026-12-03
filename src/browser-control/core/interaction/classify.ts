@@ -39,6 +39,14 @@ export const PAY_WORDS = vocabulary(
   ],
   ['付款', '支付', '购买', '下单', '结账', '结算', '充值', '订阅', '转账', '捐款'],
 );
+/**
+ * "Pay" as what a person earns, on a control that opens or shows it ("Edit pay & roles", "Pay rate", "View pay
+ * stubs"): not a payment. Found on Command Center's Team page (2026-11-30): the agent could not open a team member's
+ * editor, because its button "Edit pay & roles" was payment vocabulary and so the user's step. Only these phrases are
+ * set aside; a payment word anywhere else in the name still makes it a payment ("Pay rate: pay now", "Edit and pay").
+ */
+export const WAGE_PHRASES =
+  /\bpay\s*(?:(?:&|and)\s*roles?|rates?|structures?|periods?|stubs?|scales?|grades?)\b|^\s*(?:edit|view|see|show|manage)\s+(?:(?:\w+['’]s|team|staff|their|member)\s+)?pay\s*$/gi;
 export const DELETE_WORDS = vocabulary(
   [
     'delete',
@@ -119,7 +127,9 @@ export interface Classification {
 }
 
 function byName(name: string, money: string, url?: string): Classification | null {
-  if (PAY_WORDS.test(name)) return { category: 'pay', reason: `the name ${quote(name)} is payment vocabulary` };
+  if (PAY_WORDS.test(name.replace(WAGE_PHRASES, ' '))) {
+    return { category: 'pay', reason: `the name ${quote(name)} is payment vocabulary` };
+  }
   // Grant before submit, so a consent form's submit button is a grant.
   if (GRANT_WORDS.test(name)) return { category: 'grant', reason: `the name ${quote(name)} grants access` };
   if (AFFIRMATIVE.test(name.trim()) && onConsentPage(url)) {

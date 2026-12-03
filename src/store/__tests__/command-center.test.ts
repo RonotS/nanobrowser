@@ -128,6 +128,111 @@ describe('the provider cards', () => {
   });
 });
 
+// Aaron 2026-12-02: "we will only use the one best model for everything as default. hide other options for non
+// developer staff members."
+describe("the company's one model", () => {
+  const OPUS = { providerId: 'cc-claude', model: 'claude-opus-5-5' };
+  const SONNET = { providerId: 'cc-claude', model: 'claude-sonnet-5-5' };
+  const cards = [
+    {
+      id: 'cc-claude',
+      kind: 'anthropic' as const,
+      name: 'Claude',
+      models: [{ name: 'claude-opus-5-5' }, { name: 'claude-sonnet-5-5' }],
+    },
+    { id: 'cc-openai', kind: 'openai' as const, name: 'OpenAI', models: [{ name: 'gpt-6.2-sol' }] },
+  ];
+  const company = { defaultModel: { provider: 'claude' as const, name: 'claude-opus-5-5' } };
+
+  it("moves a person with no choice to the company's model and effort, whatever this browser held", async () => {
+    const { defaultAfterSync } = await import('../command-center-providers');
+    const only = [{ ...cards[0], models: [{ name: 'claude-opus-5-5' }] }];
+    expect(
+      defaultAfterSync({ defaultModel: SONNET, companyDefault: 'cc-claude:claude-opus-5-5' }, only, {
+        ...company,
+        modelChoice: false,
+        defaultReasoning: 'high',
+      }),
+    ).toEqual({ defaultModel: OPUS, reasoning: 'high', companyDefault: 'cc-claude:claude-opus-5-5@high' });
+    // Extra high, the company's effort since 2026-12-02.
+    expect(
+      defaultAfterSync({ defaultModel: OPUS }, only, { ...company, modelChoice: false, defaultReasoning: 'xhigh' }),
+    ).toEqual({ defaultModel: OPUS, reasoning: 'xhigh', companyDefault: 'cc-claude:claude-opus-5-5@xhigh' });
+    // An effort this build does not know is not passed on.
+    expect(
+      defaultAfterSync({ defaultModel: null }, only, { ...company, modelChoice: false, defaultReasoning: 'ultra' }),
+    ).toMatchObject({ defaultModel: OPUS, reasoning: 'medium' });
+    expect(defaultAfterSync({ defaultModel: null }, only, { ...company, modelChoice: false })).toMatchObject({
+      reasoning: 'medium',
+    });
+  });
+
+  it('gives a person who may choose a new company default once, and keeps what they pick after', async () => {
+    const { defaultAfterSync } = await import('../command-center-providers');
+    // The first sync after Command Center names Opus: taken, and remembered.
+    expect(defaultAfterSync({ defaultModel: SONNET }, cards, company)).toEqual({
+      defaultModel: OPUS,
+      companyDefault: 'cc-claude:claude-opus-5-5',
+    });
+    // They pick Sonnet again: the next syncs leave it, and their effort is never touched.
+    expect(
+      defaultAfterSync({ defaultModel: SONNET, companyDefault: 'cc-claude:claude-opus-5-5' }, cards, company),
+    ).toEqual({});
+    // Command Center moves its default: taken once more.
+    expect(
+      defaultAfterSync({ defaultModel: SONNET, companyDefault: 'cc-claude:claude-opus-5-5' }, cards, {
+        defaultModel: { provider: 'openai', name: 'gpt-6.2-sol' },
+      }),
+    ).toEqual({
+      defaultModel: { providerId: 'cc-openai', model: 'gpt-6.2-sol' },
+      companyDefault: 'cc-openai:gpt-6.2-sol',
+    });
+  });
+
+  it('gives a person who may choose a new company effort once, as a new model, and keeps what they pick after', async () => {
+    const { defaultAfterSync } = await import('../command-center-providers');
+    const xhigh = { ...company, defaultReasoning: 'xhigh' };
+    // Marked before the effort was part of the mark: the same model at a new effort is a new default.
+    expect(
+      defaultAfterSync({ defaultModel: SONNET, companyDefault: 'cc-claude:claude-opus-5-5' }, cards, xhigh),
+    ).toEqual({ defaultModel: OPUS, reasoning: 'xhigh', companyDefault: 'cc-claude:claude-opus-5-5@xhigh' });
+    expect(
+      defaultAfterSync({ defaultModel: SONNET, companyDefault: 'cc-claude:claude-opus-5-5@xhigh' }, cards, xhigh),
+    ).toEqual({});
+  });
+
+  it('falls back as before when a default is gone, a named default is not offered, or nobody is signed in', async () => {
+    const { defaultAfterSync } = await import('../command-center-providers');
+    const gone = { providerId: 'own-key', model: 'gpt-4o' };
+    expect(
+      defaultAfterSync({ defaultModel: gone, companyDefault: 'cc-claude:claude-opus-5-5' }, cards, company),
+    ).toEqual({
+      defaultModel: OPUS,
+    });
+    // Command Center names a model its keys do not offer: the first one there is, and nothing is remembered.
+    expect(
+      defaultAfterSync({ defaultModel: gone }, cards, { defaultModel: { provider: 'grok', name: 'grok-4.7' } }),
+    ).toEqual({ defaultModel: OPUS });
+    expect(defaultAfterSync({ defaultModel: SONNET }, [], null)).toEqual({ defaultModel: null });
+  });
+
+  it('writes it to the settings at sign-in, and keeps the flag only when Command Center says there is no choice', async () => {
+    stubChrome({ 'nb.settings': { defaultModel: SONNET, reasoning: 'low' } });
+    const { syncCommandCenterProviders } = await import('../command-center-providers');
+    const { settingsStorage } = await import('../settings');
+    await syncCommandCenterProviders(
+      connection({
+        models: [{ provider: 'claude', name: 'claude-opus-5-5' }],
+        defaultModel: { provider: 'claude', name: 'claude-opus-5-5' },
+        modelChoice: false,
+      }) as never,
+    );
+    const settings = await settingsStorage.get();
+    expect(settings.defaultModel).toEqual(OPUS);
+    expect(settings.reasoning).toBe('medium');
+  });
+});
+
 describe('model requests through Command Center', () => {
   it('puts the access token where the SDK put its placeholder key', async () => {
     stubChrome({ 'kai.commandCenter': connection() });

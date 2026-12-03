@@ -4,6 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { ScriptedModel, resolveProfile } from '@src/llm';
 import { activeBranch, appendEntry, createConversation, putBlob } from '@src/store/conversations';
 import { closeDb } from '@src/store/db';
+import { VOICE_CALL_URL } from '@src/store/types';
 import type { MessagePart } from '@src/store/types';
 import { ATTACHED_IMAGE_LINE, attachmentKind, attachmentParts, inlineBudget, readAttachment } from '../attachments';
 import { AgentLoop } from '../loop';
@@ -89,6 +90,35 @@ describe('inlining at the start of a run', () => {
     expect(
       await attachmentParts([other], { conversationId: c.id, wrap, contextWindow: 16_384, vision: false }),
     ).toEqual([]);
+  });
+});
+
+// Aaron 2026-12-02: the voice bar passes the person's words on with the call so far, and the agent decides the rest.
+describe('a request spoken in a voice call', () => {
+  const wrapPage = (text: string, site: string) =>
+    `<<<page-content N site=${site}>>>\n${text}\n<<<end-page-content N>>>`;
+  const options = { conversationId: 'c', wrap, wrapPage, contextWindow: 16_384, vision: false };
+
+  it('tells the model the message was said aloud, with the call so far inside the boundary as data', async () => {
+    const call = 'User: How did Northgate Baths do last week?\nBash AI (voice): Let me check.';
+    const [part] = (await attachmentParts(
+      [{ type: 'selection', text: call, url: VOICE_CALL_URL, title: 'Voice call so far' }],
+      options,
+    )) as Array<Extract<MessagePart, { type: 'text' }>>;
+    expect(part.text).toContain('[Nanobrowser note: the user said this message aloud in a voice call');
+    expect(part.text).toContain('names, numbers and wording can be off');
+    expect(part.text).toContain(`<<<page-content N site=voice call>>>\n${call}\n<<<end-page-content N>>>`);
+    expect(part.text).not.toContain('selected this text on the page');
+    expect(part.attached).toEqual({ kind: 'selection', label: 'the voice call so far' });
+  });
+
+  it('still calls a page selection a selection', async () => {
+    const [part] = (await attachmentParts(
+      [{ type: 'selection', text: 'Total: 12', url: 'https://shop.example/cart', title: 'Cart' }],
+      options,
+    )) as Array<Extract<MessagePart, { type: 'text' }>>;
+    expect(part.text).toContain('the user selected this text on the page');
+    expect(part.text).not.toContain('voice call');
   });
 });
 

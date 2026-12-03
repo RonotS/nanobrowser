@@ -15,9 +15,10 @@ import {
   pageOfResult,
   signature,
   strayAddress,
+  takesNames,
 } from '../command-center';
 import type { CommandCenterToolInfo } from '../command-center';
-import { agentSystemPrompt } from '../prompt';
+import { agentSystemPrompt, commandCenterSections, VOICE } from '../prompt';
 import { kindOf, toolsForRun } from '../tools';
 
 const TOOLS: CommandCenterToolInfo[] = [
@@ -96,6 +97,78 @@ describe('the Command Center prompt', () => {
     expect(text.indexOf('- list_clients(')).toBeLessThan(text.indexOf(`Action tools (${CC_ACTION}):`));
     expect(text.indexOf(`Action tools (${CC_ACTION}):`)).toBeLessThan(text.indexOf('- add_client_note('));
     expect(text).not.toMatch(/\n\n\n/);
+  });
+
+  // Aaron 2026-12-02: "I have to guide it instead of it being the smart one". Measured with the exam (exam.ts).
+  it('says how to work well: the SOP before anything is opened, the work matched to the question, tools before pages', () => {
+    const text = commandCenterPrompt(TOOLS);
+    expect(text).toContain('onboarding or offboarding a client or a team member');
+    expect(text).toContain('find its SOP first, before you open a page or change anything');
+    expect(text).toContain('When there is no SOP for it, say so before you go on.');
+    expect(text).toContain('Match the work to the question. For one number or one fact');
+    expect(text).toContain(
+      'read every place the answer could be before you answer, not the first that returns something',
+    );
+    expect(text).toContain(
+      "A team decision about a client is often in an internal meeting, not in the client's own calls.",
+    );
+    expect(text).toContain('say something is missing only after you tried');
+    expect(text).toContain('"Latest", "recent" and "last" mean the newest one that exists');
+    expect(text).toContain(
+      'Never type a long text into a page or click through a form for something a tool does in one call.',
+    );
+    // After the older rules and before the tool list.
+    expect(text.indexOf('Match the work to the question')).toBeGreaterThan(text.indexOf('Use the exact names, ids'));
+    expect(text.indexOf('Never type a long text')).toBeLessThan(text.indexOf(`Read tools (${CC_READ}):`));
+  });
+
+  it('tells the agent to pass a name only when Command Center says its tools take one', () => {
+    const byName: CommandCenterToolInfo = {
+      name: 'get_client_performance',
+      description: 'One client’s results.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          clientId: {
+            type: 'string',
+            description:
+              "The client's name as the person said it (company or owner), or its id; a name works, so do not list clients first. ClientMaster id, from list_clients.",
+          },
+        },
+        required: ['clientId'],
+      },
+      readOnly: true,
+    };
+    expect(takesNames(byName)).toBe(true);
+    expect(TOOLS.some(takesNames)).toBe(false);
+    const rule = 'Never call a list of clients, accounts or notebooks only to find an id.';
+    expect(commandCenterPrompt([...TOOLS, byName])).toContain(rule);
+    // The argument's own line says it too: the whole first sentence is shown, not cut.
+    expect(commandCenterPrompt([...TOOLS, byName])).toContain(
+      "    clientId: The client's name as the person said it (company or owner), or its id; a name works, so do not list clients first.",
+    );
+    expect(commandCenterPrompt([...TOOLS, byName])).toContain('never pick one');
+    // An older Command Center refuses a name: the agent still has to look the id up there.
+    expect(commandCenterPrompt(TOOLS)).not.toContain(rule);
+  });
+
+  it('tells the agent to read a recipe first and save one on request, only when Command Center offers them', () => {
+    const tool = (name: string, readOnly: boolean): CommandCenterToolInfo => ({
+      name,
+      description: `${name}.`,
+      inputSchema: { type: 'object', properties: {} },
+      readOnly,
+    });
+    const read = 'read it with get_recipe before you start';
+    const save = 'save the steps with save_recipe in their words';
+    const both = commandCenterPrompt([...TOOLS, tool('get_recipe', true), tool('save_recipe', false)]);
+    expect(both).toContain(read);
+    expect(both).toContain('A recipe never replaces asking');
+    expect(both).toContain(save);
+    const readOnly = commandCenterPrompt([...TOOLS, tool('get_recipe', true)]);
+    expect(readOnly).toContain(read);
+    expect(readOnly).not.toContain(save);
+    expect(commandCenterPrompt(TOOLS)).not.toContain('recipe');
   });
 
   it('is empty when there are no tools, and sits in the agent prompt when there are', () => {
@@ -253,5 +326,26 @@ describe('a long Command Center answer', () => {
       from = Number(next[1]);
     }
     expect(read).toBe(text);
+  });
+});
+
+// Aaron 2026-12-02: the voice model made up pages, buttons and steps when it wrote the browser's instructions. Now it
+// only passes the person's words on, and this agent is told how to read a spoken request and answer it.
+describe('a run for a person with the voice bar', () => {
+  it('carries the rules for a spoken request, after the Command Center section and before the ad video rules', () => {
+    const text = commandCenterSections('## Command Center\n\nfacts', { voice: true, adVideo: '## Ad videos\n\nrules' });
+    expect(text).toBe(`## Command Center\n\nfacts\n\n${VOICE}\n\n## Ad videos\n\nrules`);
+    expect(VOICE).toContain('## Requests spoken in a voice call');
+    expect(VOICE).toContain('A spoken name is rarely spelled right');
+    expect(VOICE).toContain('ask one short question with ask_user instead of guessing');
+    expect(VOICE).toContain('Your answer is read aloud');
+    expect(VOICE).toContain('never adds to the task');
+  });
+
+  it('leaves them out of a run without voice, and out of the base instructions', () => {
+    expect(commandCenterSections('## Command Center', { voice: false })).toBe('## Command Center');
+    expect(agentSystemPrompt({ tools: ['snapshot'], commandCenter: '## Command Center' })).not.toContain(
+      'spoken in a voice call',
+    );
   });
 });

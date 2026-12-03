@@ -331,7 +331,10 @@ export function App() {
   // configured falls back to the default model, then to the first one there is.
   const fallback = pickModel(models, settings.defaultModel);
   const made = fallback ? makePair(fallback, settings.reasoning, capabilityOf(providers, fallback)) : null;
-  const pair = state.live ?? (!state.conversationId ? draftPair : null) ?? made;
+  // A person Command Center gives no choice (everyone but developers) always runs the company's model at its effort,
+  // whatever a conversation started on: the settings hold both (defaultAfterSync), and the menu is not shown.
+  const canChoose = commandCenter?.modelChoice !== false;
+  const pair = canChoose ? (state.live ?? (!state.conversationId ? draftPair : null) ?? made) : made;
   // A new chat makes its pair once, when the settings and providers are read, and holds it as its draft until the first
   // message, even if another tab changes the defaults meanwhile.
   const settingsRead = useSyncExternalStore(settingsStorage.subscribe, () => settingsStorage.getSnapshot() !== null);
@@ -351,6 +354,10 @@ export function App() {
     void settingsStorage.set(s => ({ ...s, defaultModel: next.model, reasoning: next.reasoning }));
   };
   const active = isActive(state.status);
+  // A question the agent asked and waits on: the voice bar asks it aloud and answers it with what the person says.
+  const askInput = state.prompts.find(p => p.kind === 'ask-input');
+  const voiceQuestion =
+    askInput && typeof askInput.data.message === 'string' ? { id: askInput.id, text: askInput.data.message } : null;
   const ratingCard = useRatingCard(state.conversationId, state.startedAt, active, !!whatsNew);
   /** Sends a command the user gave that starts a run; with the rating card showing, it is their Maybe later. */
   const startRun = (command: PanelCommand) => {
@@ -434,7 +441,14 @@ export function App() {
    */
   const sendMessage = (
     text: string,
-    extra: { mode?: PermissionMode; model?: ModelRef; startUrl?: string; shortcut?: true } = {},
+    extra: {
+      mode?: PermissionMode;
+      model?: ModelRef;
+      startUrl?: string;
+      shortcut?: true;
+      /** Quotes that go with this message only (the voice bar's call so far), beside the composer's. */
+      quotes?: Array<{ text: string; url: string; title: string }>;
+    } = {},
   ): void => {
     if (!client) return;
     // `/compact` compacts the conversation now, or at the next turn boundary of a run.
@@ -459,7 +473,8 @@ export function App() {
       return;
     }
     setHeld(null);
-    const chosenModel = extra.model && models.some(m => sameModel(m.ref, extra.model)) ? extra.model : model;
+    const chosenModel =
+      canChoose && extra.model && models.some(m => sameModel(m.ref, extra.model)) ? extra.model : model;
     startRun({
       type: 'send',
       tabId: client.tabId,
@@ -469,6 +484,7 @@ export function App() {
       context: [
         ...pendingTabs.map(p => ({ kind: 'tab' as const, tabId: p.tabId })),
         ...quotes.map(q => ({ kind: 'selection' as const, ...q })),
+        ...(extra.quotes ?? []).map(q => ({ kind: 'selection' as const, ...q })),
       ],
       mode: extra.mode ?? mode,
       model: chosenModel,
@@ -690,10 +706,14 @@ export function App() {
             [...state.entries].reverse().flatMap(e => (e.kind === 'assistant' && e.text.trim() ? [e.text] : []))[0] ??
             null
           }
-          send={text => sendMessage(text)}
+          send={(text, quote) => sendMessage(text, { quotes: [quote] })}
           stopTask={() => {
             if (client && state.conversationId) client.send({ type: 'stop', conversationId: state.conversationId });
           }}
+          question={voiceQuestion}
+          answerQuestion={(promptId, text) =>
+            client?.send({ type: 'answer', promptId, answer: { outcome: 'continue', data: text } })
+          }
           onClose={() => {
             setVoiceOpen(false);
             setVoiceTopic(null);
@@ -968,6 +988,7 @@ export function App() {
               }
               onMode={changeMode}
               reasoning={reasoning}
+              modelChoice={canChoose}
               onModel={next => choose({ model: next, reasoning })}
               onReasoning={next => model && choose({ model, reasoning: next })}
             />

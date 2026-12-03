@@ -7,6 +7,12 @@ export type PermissionMode = 'ask' | 'auto';
 /** Custom instructions: at most this many characters reach the system prompt. */
 export const CUSTOM_INSTRUCTIONS_MAX = 1500;
 
+/**
+ * The address on the quote a spoken request carries: the voice call so far. The side panel's voice bar sets it, and
+ * the agent tells the model the message was spoken (src/agent/attachments.ts) instead of "selected on a page".
+ */
+export const VOICE_CALL_URL = 'bash-ai://voice-call';
+
 export interface ModelRef {
   providerId: string;
   model: string;

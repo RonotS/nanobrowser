@@ -16,10 +16,10 @@ export interface ModelChoice {
   capability?: ReasoningSupport;
 }
 
-const ALL: ReasoningEffort[] = ['none', 'low', 'medium', 'high'];
+const ALL: ReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh'];
 
 /**
- * The effort row for a model: no row for a model with no effort choice, Low to High for one that cannot stop reasoning,
+ * The effort row for a model: no row for a model with no effort choice, Low to Extra high for one that cannot stop reasoning,
  * all four otherwise. A value the row does not offer shows as Low, which is what is sent.
  */
 export function effortRow(

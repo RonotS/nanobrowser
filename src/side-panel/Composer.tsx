@@ -159,6 +159,7 @@ export function Composer({
   models,
   reasoning = 'none',
   onReasoning,
+  modelChoice = true,
   history,
   draft,
   onDraftUsed,
@@ -189,6 +190,8 @@ export function Composer({
   /** The conversation's reasoning effort, shown in the model picker. */
   reasoning?: ReasoningEffort;
   onReasoning?: (reasoning: ReasoningEffort) => void;
+  /** False for a person Command Center gives the company's one model: no model menu. */
+  modelChoice?: boolean;
   /** The user's earlier prompts, oldest first, for ↑. */
   history: string[];
   /** Text to put back into the input (queued messages returned on Stop). */
@@ -628,14 +631,16 @@ export function Composer({
             onMode={onMode}
             title={t('composer.modeShortcut', { keys: /Mac/i.test(navigator.userAgent) ? '⌘⇧P' : 'Ctrl+Shift+P' })}
           />
-          <ModelMenu
-            models={models}
-            model={model}
-            reasoning={reasoning}
-            running={active}
-            onModel={onModel}
-            onReasoning={next => onReasoning?.(next)}
-          />
+          {modelChoice ? (
+            <ModelMenu
+              models={models}
+              model={model}
+              reasoning={reasoning}
+              running={active}
+              onModel={onModel}
+              onReasoning={next => onReasoning?.(next)}
+            />
+          ) : null}
           <span className="flex-1" />
           {transcribe !== undefined ? (
             <>

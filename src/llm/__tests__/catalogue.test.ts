@@ -200,7 +200,9 @@ describe('the catalogue', () => {
     expect(findRow(kind, name, undefined, isCloudEndpoint(kind, baseUrl))?.id ?? null).toBe(id);
     const profile = resolveProfile({ kind, modelName: name, baseUrl });
     expect(profile.reasoning).toBe(capability);
-    expect(REASONING_EFFORTS.map(e => wireEffort(profile, e))).toEqual(wire);
+    expect(REASONING_EFFORTS.slice(0, 4).map(e => wireEffort(profile, e))).toEqual(wire);
+    // Extra high goes as itself to a model that takes an effort, unless its row maps it; the SDK takes it from there.
+    expect(wireEffort(profile, 'xhigh')).toBe(capability === 'none' ? undefined : (profile.wire?.xhigh ?? 'xhigh'));
   });
 
   it('names every row at least once', () => {

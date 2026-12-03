@@ -51,6 +51,38 @@ describe('sensitivity classifier', () => {
     expect(activate('Cancel')).toBeNull();
   });
 
+  it('does not take "pay" as what a person earns for a payment, and still takes every other payment word', () => {
+    // Command Center's Team page: the button that opens a team member's editor.
+    expect(activate('Edit pay & roles')).toBeNull();
+    expect(activate('Edit pay & roles', { money: '$6.50' })).toBeNull();
+    expect(activate('Edit pay and roles')).toBeNull();
+    expect(activate('Pay rate')).toBeNull();
+    expect(activate('View pay stubs')).toBeNull();
+    expect(activate('Edit pay')).toBeNull();
+    expect(activate("Edit Jordan's pay")).toBeNull();
+    // Saving one is still a write.
+    expect(activate('Save pay rate')).toBe('submit');
+    // A payment word left in the name is a payment.
+    expect(activate('Pay')).toBe('pay');
+    expect(activate('Pay & subscribe')).toBe('pay');
+    expect(activate('Pay and continue')).toBe('pay');
+    expect(activate('Pay and access now')).toBe('pay');
+    expect(activate('Pay and rate your driver')).toBe('pay');
+    expect(activate('Edit and pay')).toBe('pay');
+    expect(activate('Edit then pay')).toBe('pay');
+    expect(activate('Edit order & pay')).toBe('pay');
+    expect(activate('View cart and pay')).toBe('pay');
+    expect(activate('See total, pay')).toBe('pay');
+    expect(activate('Manage plan pay')).toBe('pay');
+    expect(activate('View and pay invoice')).toBe('pay');
+    expect(activate('Edit payment')).toBe('pay');
+    expect(activate('Pay rate: pay now')).toBe('pay');
+    expect(activate('Pay period checkout')).toBe('pay');
+    expect(activate('Edit pay now')).toBe('pay');
+    // Enter in a form whose button pays is a payment, whatever else the button says.
+    expect(enter({ form: form({ defaultButton: { name: 'Pay rate & pay', disabled: false } }) })).toBe('pay');
+  });
+
   it('treats a generic confirm label next to a money amount as pay', () => {
     expect(activate('Confirm', { money: '$49.00' })).toBe('pay');
     expect(activate('Confirm')).toBe('submit');
