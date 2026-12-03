@@ -7,13 +7,15 @@ describe('the effort row', () => {
     expect(effortRow('none', 'low')).toBeNull();
   });
 
-  it('offers all four for a model that takes None, and for an unknown one', () => {
-    expect(effortRow('optional', 'none')).toEqual({ pills: ['none', 'low', 'medium', 'high'], shown: 'none' });
-    expect(effortRow(undefined, 'high')).toEqual({ pills: ['none', 'low', 'medium', 'high'], shown: 'high' });
+  it('offers all five for a model that takes None, and for an unknown one', () => {
+    const all = ['none', 'low', 'medium', 'high', 'xhigh'];
+    expect(effortRow('optional', 'none')).toEqual({ pills: all, shown: 'none' });
+    expect(effortRow(undefined, 'high')).toEqual({ pills: all, shown: 'high' });
   });
 
-  it('offers Low to High for a model that cannot stop, and shows None as Low', () => {
-    expect(effortRow('always', 'none')).toEqual({ pills: ['low', 'medium', 'high'], shown: 'low' });
+  it('offers Low to Extra high for a model that cannot stop, and shows None as Low', () => {
+    expect(effortRow('always', 'none')).toEqual({ pills: ['low', 'medium', 'high', 'xhigh'], shown: 'low' });
     expect(effortRow('always', 'medium')?.shown).toBe('medium');
+    expect(effortRow('always', 'xhigh')?.shown).toBe('xhigh');
   });
 });

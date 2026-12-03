@@ -5,8 +5,12 @@ import type { ProviderKind } from './providers';
 
 /** Whether a model reasons, and whether None is accepted on the wire. Absent means unknown. */
 export type ReasoningSupport = 'none' | 'optional' | 'always';
-/** The one setting the user sees. */
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high';
+/**
+ * The one setting the user sees. Extra high (Aaron 2026-12-02: "For the opus model, lets give it extra high effort")
+ * is Command Center's default for the company's model; a model without it gets the SDK's nearest (Anthropic: max), and
+ * one that refuses it is retried without an effort (`streamTurn`'s fallback).
+ */
+export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh';
 
 /** The `reasoning` values the extension may send (never the SDK's `max`); the compiler holds each to the SDK's type. */
 export const WIRE_EFFORTS = [
@@ -19,7 +23,7 @@ export const WIRE_EFFORTS = [
 ] as const satisfies readonly NonNullable<LanguageModelCallOptions['reasoning']>[];
 export type WireEffort = (typeof WIRE_EFFORTS)[number];
 
-export const REASONING_EFFORTS: readonly ReasoningEffort[] = ['none', 'low', 'medium', 'high'];
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh'];
 
 export interface CatalogueRow {
   /** Stable; named by the catalogue's tests and the smoke report. */

@@ -4,8 +4,11 @@
 // person's Command Center token (commandCenterFetch).
 import type { ProviderKind } from '../llm/providers';
 import type { CommandCenterConnection } from './command-center';
-import { providersStorage, settingsStorage } from './settings';
-import type { ModelEntry, ProviderConfig } from './settings';
+import { REASONING_EFFORTS } from '../llm/catalogue';
+import type { ReasoningEffort } from '../llm/catalogue';
+import { DEFAULT_SETTINGS, providersStorage, settingsStorage } from './settings';
+import type { ModelEntry, ProviderConfig, Settings } from './settings';
+import type { ModelRef } from './types';
 
 export const CC_PROVIDER_IDS = {
   claude: 'cc-claude',
@@ -60,25 +63,55 @@ export function commandCenterProviders(
 }
 
 /**
- * Writes the provider list for a connection and makes sure the default model is one of its models: Command Center's
- * default when the current one is gone.
+ * What a sync changes in the settings (Aaron 2026-12-02: "we will only use the one best model for everything as
+ * default. hide other options for non developer staff members"):
+ * - a person with no choice (`modelChoice` false: everyone but developers) always runs the company's model at the
+ *   company's effort, whatever this browser held before;
+ * - a person who may choose takes a NEW company default once, so a default Command Center moves reaches them, and a
+ *   model they pick after that stays; a default that is gone falls back as before.
+ */
+export function defaultAfterSync(
+  settings: Pick<Settings, 'defaultModel' | 'companyDefault'>,
+  providers: ProviderConfig[],
+  connection: Pick<CommandCenterConnection, 'defaultModel' | 'modelChoice' | 'defaultReasoning'> | null,
+): Partial<Settings> {
+  const has = (ref: ModelRef | null | undefined): ref is ModelRef =>
+    !!ref && providers.some(p => p.id === ref.providerId && p.models.some(m => m.name === ref.model));
+  const wanted = connection?.defaultModel;
+  const named = wanted ? { providerId: CC_PROVIDER_IDS[wanted.provider], model: wanted.name } : null;
+  const company = has(named) ? named : null;
+  const first = providers[0]?.models[0] ? { providerId: providers[0].id, model: providers[0].models[0].name } : null;
+  const effort = connection?.defaultReasoning as ReasoningEffort | undefined;
+  const companyEffort = effort && REASONING_EFFORTS.includes(effort) ? effort : null;
+  // The mark names the company's effort too, so a developer takes a new company effort once (medium → extra high on
+  // 2026-12-02) as they take a new model.
+  const mark = company
+    ? { companyDefault: `${company.providerId}:${company.model}${companyEffort ? `@${companyEffort}` : ''}` }
+    : {};
+  if (connection?.modelChoice === false) {
+    return {
+      defaultModel: company ?? first,
+      reasoning: companyEffort ?? DEFAULT_SETTINGS.reasoning,
+      ...mark,
+    };
+  }
+  if (company && settings.companyDefault !== mark.companyDefault) {
+    return { defaultModel: company, ...(companyEffort ? { reasoning: companyEffort } : {}), ...mark };
+  }
+  if (has(settings.defaultModel)) return {};
+  return { defaultModel: company ?? first };
+}
+
+/**
+ * Writes the provider list for a connection and the default model that goes with it (`defaultAfterSync`).
  */
 export async function syncCommandCenterProviders(
-  connection: Pick<CommandCenterConnection, 'url' | 'models' | 'defaultModel'> | null,
+  connection: Pick<
+    CommandCenterConnection,
+    'url' | 'models' | 'defaultModel' | 'modelChoice' | 'defaultReasoning'
+  > | null,
 ): Promise<void> {
   let next: ProviderConfig[] = [];
   await providersStorage.set(previous => (next = commandCenterProviders(connection, previous)));
-  await settingsStorage.set(settings => {
-    const current = settings.defaultModel;
-    const stillThere =
-      current && next.some(p => p.id === current.providerId && p.models.some(m => m.name === current.model));
-    if (stillThere) return settings;
-    const wanted = connection?.defaultModel;
-    const fallback = next[0]?.models[0] ? { providerId: next[0].id, model: next[0].models[0].name } : null;
-    const defaultModel =
-      wanted && next.some(p => p.id === CC_PROVIDER_IDS[wanted.provider] && p.models.some(m => m.name === wanted.name))
-        ? { providerId: CC_PROVIDER_IDS[wanted.provider], model: wanted.name }
-        : fallback;
-    return { ...settings, defaultModel };
-  });
+  await settingsStorage.set(settings => ({ ...settings, ...defaultAfterSync(settings, next, connection) }));
 }

@@ -4,7 +4,7 @@ import { AgentLoop, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@sr
 import type { LoopEnd } from '@src/agent/loop';
 import type { HostPort } from '@src/agent/ports';
 import type { Session, UserStepDetails } from '@src/browser-control';
-import { agentSystemPrompt } from '@src/agent/prompt';
+import { agentSystemPrompt, commandCenterSections } from '@src/agent/prompt';
 import { toolsForRun } from '@src/agent/tools';
 import type { AgentTool } from '@src/agent/tools';
 import {
@@ -1252,10 +1252,11 @@ export class RunManager {
           isError: true,
         };
       }
-      // A new memory goes into the brief, so the next message's prompt has it.
-      if (name === 'remember' && tool.via === 'bash-ai') {
+      // A new memory, or a recipe saved on request (Command Center's save_recipe, 2026-12-02), goes into the brief, so
+      // the next message's prompt has it.
+      if ((name === 'remember' && tool.via === 'bash-ai') || name === 'save_recipe') {
         void refreshKnowledge().catch(error =>
-          console.warn('[command-center] brief not refreshed after remember', error),
+          console.warn(`[command-center] brief not refreshed after ${name}`, error),
         );
       }
       // A long answer comes a page at a time; each page says how to read on.
@@ -1622,7 +1623,11 @@ export class RunManager {
         ...mediaAgentTools(connection.extras?.media ?? NO_EXTRAS.media),
         ...adVideoTools,
       ],
-      prompt: adVideoTools.length && videoOptions ? `${prompt}\n\n${adVideoPrompt(videoOptions)}` : prompt,
+      // The voice bar passes what the person said to this agent, which then decides everything the voice used to.
+      prompt: commandCenterSections(prompt, {
+        voice: !!connection.extras?.voice.agents.length,
+        ...(adVideoTools.length && videoOptions ? { adVideo: adVideoPrompt(videoOptions) } : {}),
+      }),
     };
   }
 

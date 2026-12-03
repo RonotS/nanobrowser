@@ -16,6 +16,11 @@ export interface Settings {
   defaultModel: ModelRef | null;
   /** The effort for new conversations on a model that reasons; the latest choice in a picker. */
   reasoning: ReasoningEffort;
+  /**
+   * The company's default model this browser last took from Command Center, as `providerId:model`. A new one is taken
+   * once (src/store/command-center-providers.ts); a model the person picks after that stays.
+   */
+  companyDefault?: string;
   turnCap: number;
   /** Custom instructions; at most CUSTOM_INSTRUCTIONS_MAX characters reach the prompt. */
   customInstructions: string;

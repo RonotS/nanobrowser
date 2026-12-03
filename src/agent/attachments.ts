@@ -4,6 +4,7 @@
 import { quote, siteOf } from '@src/browser-control';
 import { getBlob } from '@src/store/conversations';
 import { attachmentKind } from '@src/store/attachments';
+import { VOICE_CALL_URL } from '@src/store/types';
 import type { MessagePart, StoredBlob } from '@src/store/types';
 import { note } from './records';
 import type { AgentTool } from './tools';
@@ -92,6 +93,20 @@ export async function attachmentParts(
   // Selections: page text, inside the boundary with the page's site, after the extension's line.
   for (const p of parts) {
     if (p.type !== 'selection' || p.inlined || !options.wrapPage) continue;
+    if (p.url === VOICE_CALL_URL) {
+      // A request the voice bar passed on: the call so far, so the model reads the message as spoken (VOICE in prompt.ts).
+      out.push({
+        type: 'text',
+        text: [
+          note(
+            'the user said this message aloud in a voice call, and the voice model passed it on. The call so far, as speech-to-text wrote it down (names, numbers and wording can be off):',
+          ),
+          options.wrapPage(p.text, 'voice call'),
+        ].join('\n'),
+        attached: { kind: 'selection', label: 'the voice call so far' },
+      });
+      continue;
+    }
     out.push({
       type: 'text',
       text: [

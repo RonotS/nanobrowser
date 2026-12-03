@@ -41,6 +41,24 @@ export function withLine<T extends { who: string; text: string; id?: string; at?
   return next;
 }
 
+/** How much of a call goes along with a request passed to the main agent. */
+const CALL_SO_FAR_LINES = 12;
+const CALL_SO_FAR_CHARS = 4_000;
+
+/**
+ * The call so far, for the main agent: the last things the person and Bash AI's voice said, oldest first, without the
+ * notes about tasks. These are speech-to-text, so the main agent reads them as data beside the request passed on: they
+ * carry what "it", "that client" and "the same for last month" refer to.
+ */
+export function callSoFar(lines: Array<Pick<VoiceRecordLine, 'who' | 'text'>>): string {
+  const said = lines
+    .filter(l => l.who !== 'task' && l.text.trim())
+    .slice(-CALL_SO_FAR_LINES)
+    .map(l => `${l.who === 'you' ? 'User' : 'Bash AI (voice)'}: ${l.text.replace(/\s+/g, ' ').trim()}`);
+  while (said.length > 1 && said.join('\n').length > CALL_SO_FAR_CHARS) said.shift();
+  return said.join('\n').slice(-CALL_SO_FAR_CHARS) || '(nothing was written down yet)';
+}
+
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** The call as a chat for Command Center: `ended` false while it goes on. */

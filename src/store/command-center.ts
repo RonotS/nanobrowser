@@ -76,7 +76,7 @@ export interface CommandCenterMediaModel {
   label?: string;
 }
 
-/** A realtime voice model for the voice agent, with the voices it speaks in. */
+/** The voice agent's model (GPT-Live), with the voices it speaks in. */
 export interface CommandCenterVoiceAgent extends CommandCenterMediaModel {
   voices: string[];
   /** The voice used unless the person picks another. */
@@ -107,6 +107,14 @@ export interface CommandCenterConnection {
   models: CommandCenterModel[];
   /** The model a new conversation starts on. */
   defaultModel?: { provider: CommandCenterModel['provider']; name: string };
+  /**
+   * False when Command Center gives this person the company's one model and voice with nothing to choose (everyone but
+   * developers, Aaron 2026-12-02): the model menu and the voice switch are hidden. Absent from an older Command Center
+   * or a connection saved by an older build, which is read as a choice.
+   */
+  modelChoice?: boolean;
+  /** The reasoning effort the company's model runs at, for those with no choice. */
+  defaultReasoning?: string;
   tools: CommandCenterTool[];
   /** Image and video generation, dictation and the voice agent; absent in a connection saved by an older build. */
   extras?: CommandCenterExtras;
@@ -307,6 +315,8 @@ interface MeAnswer {
   user: CommandCenterUser;
   models: CommandCenterModel[];
   defaultModel?: CommandCenterConnection['defaultModel'];
+  modelChoice?: boolean;
+  defaultReasoning?: string;
   media?: Partial<CommandCenterExtras['media']>;
   voice?: Partial<CommandCenterExtras['voice']>;
   /** Set while viewing as another member: the real person. */
@@ -449,6 +459,8 @@ async function saveConnection(
     user: me.user,
     models: me.models,
     ...(me.defaultModel ? { defaultModel: me.defaultModel } : {}),
+    ...(me.modelChoice === false ? { modelChoice: false } : {}),
+    ...(typeof me.defaultReasoning === 'string' ? { defaultReasoning: me.defaultReasoning } : {}),
     tools,
     extras: extrasOf(me),
     ...(knowledge ? { knowledge } : {}),
@@ -597,33 +609,40 @@ export async function callCommandCenterTool(
   return { text, isError: !!body.result?.isError };
 }
 
-/** Where and how the panel connects to a realtime voice session (see src/side-panel/voice-agent.ts). */
-export interface VoiceSessionGrant {
-  provider: 'openai' | 'grok';
-  url: string;
-  protocols: string[];
+/** One line to start a GPT-Live call with (see src/side-panel/live-transcript.ts). */
+export interface LiveCallLine {
+  role: 'user' | 'assistant' | 'developer';
+  text: string;
+}
+
+/** OpenAI's answer to the panel's WebRTC offer, through Command Center. */
+export interface LiveCallAnswer {
+  sdp: string;
+  sessionId: string | null;
   model: string;
   voice: string;
 }
 
 /**
- * A realtime voice session: Command Center asks the provider for a short-lived secret with the company's key and says
- * how to connect with it. The secret is good for one connection, started within about a minute.
+ * Starts a GPT-Live call: Command Center starts the session at OpenAI with the company's key, with the panel's WebRTC
+ * offer and the voice's instructions, and returns OpenAI's answer. The key never reaches the browser.
  */
-export async function requestVoiceSession(
-  provider: 'openai' | 'grok',
-  options: { model?: string; voice?: string } = {},
-): Promise<VoiceSessionGrant> {
+export async function startLiveCall(request: {
+  sdp: string;
+  instructions: string;
+  input?: LiveCallLine[];
+  voice?: string;
+}): Promise<LiveCallAnswer> {
   const connection = await freshConnection();
   const response = await withCommandCenterToken(token =>
-    ccFetch(`${connection.url}/api/ai-browser/realtime/${provider}`, {
+    ccFetch(`${connection.url}/api/ai-browser/live`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(options),
+      body: JSON.stringify(request),
     }),
   );
   if (!response.ok) throw new CommandCenterError(await oauthError(response), response.status);
-  return (await response.json()) as VoiceSessionGrant;
+  return (await response.json()) as LiveCallAnswer;
 }
 
 /** A conversation for Command Center's history (Assistant → Bash AI chats); see src/agent/history.ts. */
