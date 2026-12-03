@@ -97,6 +97,20 @@ export function endSpeech(status: RunStatus, answer: string | null | undefined):
   return text || 'It stopped before it finished.';
 }
 
+/**
+ * What the voice says when a helper's card comes in (src/agent/helpers.ts): which job, then its answer, or what it
+ * waits on.
+ */
+export function helperSpeech(h: { title: string; status: RunStatus; text: string }): string {
+  const text = h.text.trim();
+  if (h.status === 'awaiting_user')
+    return `The helper on ${h.title} needs you: ${text || 'it is waiting in its chat.'}`;
+  if (h.status === 'done') return text ? `${h.title}: ${text}` : `The helper on ${h.title} finished.`;
+  if (h.status === 'stopped') return `The helper on ${h.title} was stopped.`;
+  if (h.status === 'failed') return `The helper on ${h.title} didn't work${text ? `: ${text}` : '.'}`;
+  return `The helper on ${h.title} stopped before it finished${text ? `: ${text}` : '.'}`;
+}
+
 /** Said when the main agent waits for the person to approve or do a step in the side panel. */
 export const APPROVAL_SPEECH = 'It needs your OK in the side panel before it goes on.';
 /** Told to the voice (not said) when work starts, so it does not make up the answer meanwhile. */
@@ -124,6 +138,8 @@ export function VoiceBar({
   onClose,
   saveHistory = true,
   topic = null,
+  helperNews = null,
+  helpersWorking = 0,
 }: {
   connection: CommandCenterConnection;
   /** The conversation's run status, to give the voice the main agent's answer when work it passed on ends. */
@@ -142,6 +158,10 @@ export function VoiceBar({
   saveHistory?: boolean;
   /** A meeting's brief to talk through: starts the call (or starts the one going on over) and has it open with the brief. */
   topic?: VoiceTopic | null;
+  /** The newest helper card in the chat (src/agent/helpers.ts), to say when one comes in during the call. */
+  helperNews?: { id: string; text: string } | null;
+  /** How many helpers work for this chat: "stop" with none of the main agent's work going goes to the main agent. */
+  helpersWorking?: number;
 }) {
   // One voice: GPT-Live. Command Center offers it to everyone with a key for it.
   const voiceAgent = connection.extras?.voice.agents[0] ?? null;
@@ -179,10 +199,14 @@ export function VoiceBar({
   const task = useRef<{ delegation: string; waiting: boolean; asked: string | null; stopped: boolean } | null>(null);
   /** The main agent's open question the person already answered, so it is not answered twice. */
   const answered = useRef<string | null>(null);
+  /** The newest hand-over of the call: a helper's result is said on it, since the voice speaks only on a hand-over. */
+  const lastDelegation = useRef<string | null>(null);
+  /** The helper card said last; one already in the chat when the bar opens is not said. */
+  const saidHelper = useRef<string | null>(helperNews?.id ?? null);
   const answerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef({ send, stopTask, lastReply, saveHistory, question, answerQuestion });
-  latest.current = { send, stopTask, lastReply, saveHistory, question, answerQuestion };
+  const latest = useRef({ send, stopTask, lastReply, saveHistory, question, answerQuestion, helpersWorking });
+  latest.current = { send, stopTask, lastReply, saveHistory, question, answerQuestion, helpersWorking };
 
   // The call as it is saved to Command Center (/side-panel/voice-history): a few seconds after each line, and at the end.
   const record = useRef<VoiceRecord | null>(null);
@@ -233,12 +257,14 @@ export function VoiceBar({
   const passOn = (delegation: Delegation) => {
     const voice = call.current;
     if (!voice) return;
+    lastDelegation.current = delegation.id;
     const text = delegation.text.trim();
     if (!text) {
       voice.say(delegation.id, "Sorry, I didn't catch that. Could you say it again?");
       return;
     }
-    if (isStopRequest(text)) {
+    // With only helpers working, "stop" goes to the main agent, which knows which one is meant.
+    if (isStopRequest(text) && (task.current || !latest.current.helpersWorking)) {
       if (task.current) {
         stopWork();
         voice.say(delegation.id, 'Stopped.');
@@ -361,6 +387,7 @@ export function VoiceBar({
     call.current = null;
     task.current = null;
     answered.current = null;
+    lastDelegation.current = null;
     if (waitTimer.current) clearTimeout(waitTimer.current);
     if (answerTimer.current) clearTimeout(answerTimer.current);
     setMutedState(false);
@@ -403,6 +430,19 @@ export function VoiceBar({
     // Runs on the status and the open question: remember and the call are read through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, question?.id]);
+
+  // A helper's result (or its question) that comes in during the call is said, on the call's newest hand-over.
+  useEffect(() => {
+    if (!helperNews || helperNews.id === saidHelper.current) return;
+    saidHelper.current = helperNews.id;
+    const voice = call.current;
+    const delegation = task.current?.delegation ?? lastDelegation.current;
+    if (!voice || !delegation) return;
+    remember('task', `Helper: ${helperNews.text}`);
+    voice.say(delegation, helperNews.text);
+    // Runs on each new card: remember and the call are read through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [helperNews?.id]);
 
   // Talk it through: the call opens with the brief; a call going on starts over with it, keeping what was said.
   useEffect(() => {

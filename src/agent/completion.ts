@@ -70,3 +70,40 @@ export function refusal(open: DebtEntry[]): string {
 export function unverifiedLines(items: DebtEntry[]): string[] {
   return items.filter(d => d.state === 'unverifiable').map(d => `${d.label}: not verified, the tab closed.`);
 }
+
+/** Words that make a closing "I'll …" an offer or a condition, not a step left undone. */
+const NOT_A_STEP =
+  /\b(let me know|next time|if\b|whenever|should you|when you(?:'|’)re ready|when you are ready|once you|tomorrow|later today|keep (?:you|an eye)|stand by|wait for your)/i;
+
+/** A sentence that starts by saying what the agent is about to do. */
+const NEXT_STEP =
+  /^(?:(?:now|next|then|so|ok(?:ay)?|alright|all right|and|first|after that|right)[,:]?\s+)*(?:i(?:'|’)ll|i will|i(?:'|’)m going to|i am going to|i(?:'|’)m about to|let me|i(?:'|’)m (?:now |just )?(?:checking|opening|counting|looking|reading|pulling|scrolling|switching|starting|moving|working|verifying|confirming|going))\b/i;
+
+/**
+ * The sentence a final answer ends on when it says what the agent will do next instead of what it found ("I'll check
+ * that no active client is left unassigned."), or null. In Aaron's first call on Opus-era Bash AI (2026-12-03) three
+ * runs ended this way: the voice read the promise out, nothing more happened, and he had to say "you didn't follow
+ * through". A question, an offer ("if you want") or "let me know" is a fine way to end.
+ */
+export function announcedNextStep(text: string): string | null {
+  const lines = text
+    .split('\n')
+    .map(l =>
+      l
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+        .replace(/[*_`]/g, '')
+        .trim(),
+    )
+    .filter(Boolean);
+  const last = lines[lines.length - 1];
+  if (!last) return null;
+  const sentences = last.split(/(?<=[.!?…])\s+/).filter(Boolean);
+  const sentence = (sentences[sentences.length - 1] ?? '').trim();
+  if (!sentence || /\?\s*["”')]*$/.test(sentence) || NOT_A_STEP.test(sentence)) return null;
+  return NEXT_STEP.test(sentence) ? sentence : null;
+}
+
+/** The refusal of a done whose answer ends on a step it has not taken. */
+export function nextStepRefusal(sentence: string): string {
+  return `refused: your answer ends with what you will do next ("${sentence}"), but done ends the run and nothing happens after it. Do that step now, then call done with what you found; or call done again saying plainly what was and was not done.`;
+}

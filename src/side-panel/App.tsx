@@ -24,9 +24,9 @@ import { NoticeCard } from './NoticeCard';
 import { WhatsNewCard, useWhatsNew } from './WhatsNewCard';
 import { ratingMovedOn, useRatingCard } from './RatingCard';
 import { TabBar } from './TabBar';
-import { QueueList, RunBar } from './RunControls';
+import { HelperStrip, QueueList, RunBar } from './RunControls';
 import type { MessageKey } from '@src/ui/i18n';
-import type { PanelCommand } from '@src/ui/protocol';
+import type { DisplayEntry, PanelCommand } from '@src/ui/protocol';
 import en from '@src/ui/locales/en.json';
 import { installTestHook } from './test-hook';
 import type { SavedShortcut } from '@src/store/shortcuts';
@@ -42,7 +42,7 @@ import {
   TemporaryIcon,
   VoiceIcon,
 } from '@src/ui/icons';
-import { VoiceBar } from './VoiceBar';
+import { helperSpeech, VoiceBar } from './VoiceBar';
 import { roleLabel } from './role-label';
 import {
   commandCenterFetch,
@@ -365,6 +365,15 @@ export function App() {
     client?.send(command);
   };
   const history = state.entries.filter(e => e.kind === 'user').map(e => (e as { text: string }).text);
+  const newestHelper = state.entries.findLast(
+    (e): e is Extract<DisplayEntry, { kind: 'helper' }> => e.kind === 'helper',
+  );
+  /** A helper's chat: shown in its own tab when it has one, as Recent tasks does, else in this panel. */
+  const openHelperChat = (conversationId: string, tabId?: number) => {
+    if (!client) return;
+    if (tabId !== undefined && tabId !== client.tabId) showTab(tabId);
+    client.send({ type: 'open', conversationId, tabId: client.tabId });
+  };
 
   /**
    * The mode for this conversation, or the next one; the latest choice is the default for new conversations too. The
@@ -720,6 +729,8 @@ export function App() {
           }}
           saveHistory={!temporary}
           topic={voiceTopic}
+          helperNews={newestHelper ? { id: newestHelper.id, text: helperSpeech(newestHelper) } : null}
+          helpersWorking={state.helpers.length}
         />
       ) : null}
       {/* The side views' strip on the right; the chat keeps its place (and its state) while another view shows. */}
@@ -791,6 +802,7 @@ export function App() {
                         restart: entryId =>
                           startRun({ type: 'restart', conversationId: state.conversationId!, entryId }),
                         retry: () => startRun({ type: 'retry', conversationId: state.conversationId! }),
+                        openChat: openHelperChat,
                       }
                     : undefined
                 }
@@ -870,6 +882,11 @@ export function App() {
               onResume={() =>
                 state.conversationId && startRun({ type: 'resume', conversationId: state.conversationId })
               }
+            />
+            <HelperStrip
+              items={state.helpers}
+              onOpen={item => openHelperChat(item.id, item.tabId)}
+              onStop={item => client?.send({ type: 'stop', conversationId: item.id })}
             />
             <QueueList
               items={state.queue}

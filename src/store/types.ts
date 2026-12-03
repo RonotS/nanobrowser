@@ -135,7 +135,7 @@ export type EntryBody =
       appOwned?: { kind: 'notice' | 'header' };
       meta?: MessageMeta;
     }
-  | { type: 'ui'; kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media'; data: unknown }
+  | { type: 'ui'; kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media' | 'helper'; data: unknown }
   | { type: 'intent'; toolCallId: string; tool: string; args: unknown }
   | { type: 'context_edit'; targetId: string; replacement: string | null }
   | {
@@ -185,6 +185,11 @@ export interface Conversation {
   temporary?: boolean;
   /** What the panel opened this chat for, when it was one thing (a video's revision chat). */
   topic?: ConversationTopic;
+  /**
+   * A helper's chat: the main conversation that started it (src/agent/helpers.ts). It works in a background tab, its
+   * job came from the main agent, and its result goes back to the main chat.
+   */
+  helperOf?: string;
 }
 
 /**

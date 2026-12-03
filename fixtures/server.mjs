@@ -197,7 +197,9 @@ async function handle(req, res) {
 }
 
 // A fake OpenAI-compatible model, so the extension's provider path can be checked with no network and no key.
-// A scripted reply is { text?, toolCalls?: [{ name, input }], finish?, status?, error?, delayMs? }.
+// A scripted reply is { text?, toolCalls?: [{ name, input }], finish?, status?, error?, delayMs?, when? }. A reply with
+// `when` goes only to a request whose messages contain that text, so two runs at once (a main agent and its helper)
+// each get their own replies; the others go in order, to any request.
 async function handleLlm(req, res, path) {
   if (path === '/__llm/script' && req.method === 'POST') {
     const script = JSON.parse((await readBody(req)) || '{}');
@@ -323,7 +325,9 @@ async function handleLlm(req, res, path) {
       });
     }
   }
-  const reply = llm.replies.shift() ?? { text: `You said: ${userText}` };
+  const sent = JSON.stringify(body.messages ?? []);
+  const at = llm.replies.findIndex(r => !r.when || sent.includes(r.when));
+  const reply = (at >= 0 ? llm.replies.splice(at, 1)[0] : undefined) ?? { text: `You said: ${userText}` };
   if (reply.delayMs) await new Promise(r => setTimeout(r, reply.delayMs));
   if (reply.status) return send(res, reply.status, { error: { message: reply.error ?? `HTTP ${reply.status}` } });
   res.writeHead(200, {

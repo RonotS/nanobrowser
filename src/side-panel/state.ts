@@ -4,6 +4,7 @@ import type {
   AttachmentRef,
   ConversationSummary,
   DisplayEntry,
+  HelperItem,
   OpenPrompt,
   PanelEvent,
   ScopeTab,
@@ -25,6 +26,8 @@ export interface PanelState {
   queue: QueuedMessage[];
   /** Queued messages given back on Stop, for the composer. */
   returned: QueuedMessage[];
+  /** Its helpers that have not ended (src/agent/helpers.ts). */
+  helpers: HelperItem[];
   prompts: OpenPrompt[];
   error: string | null;
   history: ConversationSummary[];
@@ -46,6 +49,7 @@ export const INITIAL: PanelState = {
   status: 'idle',
   queue: [],
   returned: [],
+  helpers: [],
   prompts: [],
   error: null,
   history: [],
@@ -89,6 +93,7 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         reason: event.reason,
         startedAt: event.startedAt,
         queue: event.queue,
+        helpers: event.helpers ?? [],
         prompts: event.prompts,
         streaming: event.streaming ?? null,
         error: null,
@@ -117,6 +122,8 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
       return { ...state, status: event.status, reason: event.reason, startedAt: event.startedAt ?? state.startedAt };
     case 'queue':
       return { ...state, queue: event.items, returned: event.returned ?? state.returned };
+    case 'helpers':
+      return { ...state, helpers: event.items };
     case 'prompt_open':
       return { ...state, prompts: [...state.prompts.filter(p => p.id !== event.prompt.id), event.prompt] };
     case 'prompt_closed':

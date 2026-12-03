@@ -107,10 +107,16 @@ export class ProbeClient {
   }
 
   /** Calls a probe method that returns an element, and gives that element's backend node ID (or null). */
-  async callForNode(frame: FrameRecord, objectId: string, method: ProbeMethod): Promise<number | null> {
+  async callForNode(
+    frame: FrameRecord,
+    objectId: string,
+    method: ProbeMethod,
+    ...args: unknown[]
+  ): Promise<number | null> {
     const response = await this.cdp.send<CallResult>(frame.sessionId, 'Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration: `function () { return globalThis.__nbProbe[${JSON.stringify(method)}](this); }`,
+      functionDeclaration: `function (...args) { return globalThis.__nbProbe[${JSON.stringify(method)}](this, ...args); }`,
+      arguments: args.map(value => (value instanceof NodeArg ? { objectId: value.objectId } : { value })),
       returnByValue: false,
     });
     const node = response.result.objectId;

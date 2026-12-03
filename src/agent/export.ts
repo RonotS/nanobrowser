@@ -4,6 +4,7 @@ import type { Conversation, Entry } from '@src/store/types';
 import type { ToolRow } from '@src/ui/protocol';
 import { runRows } from '@src/ui/protocol';
 import { toDisplay } from './display';
+import { helperState } from './helpers';
 
 const ICON: Record<ToolRow['status'], string> = { running: '…', done: '✓', failed: '✗', skipped: '–', waiting: '!' };
 
@@ -57,6 +58,11 @@ export function conversationMarkdown(conversation: Conversation, branch: Entry[]
       lines.push(`> Saved the file ${e.name}`, '');
     } else if (e.kind === 'media') {
       lines.push(`> Generated ${e.name} with ${e.model}: ${e.prompt}`, '');
+    } else if (e.kind === 'helper') {
+      lines.push(
+        `> Helper "${e.title}" ${helperState(e.status)}${e.text ? `: ${e.text.replace(/\n/g, '\n> ')}` : '.'}`,
+        '',
+      );
     }
   }
   return lines.join('\n').replace(/\n{3,}/g, '\n\n');

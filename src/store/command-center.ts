@@ -739,16 +739,53 @@ export async function freshBrief(maxAgeMs = FRESH_BRIEF_MS, waitMs = 2_500): Pro
   await Promise.race([read, new Promise<void>(resolve => setTimeout(resolve, waitMs))]);
 }
 
+/** How old the saved copy of what Command Center offers (models, tools, the brief) may be before it is read again. */
+export const FRESH_CONNECTION_MS = 15 * 60_000;
+
+let resyncing: Promise<CommandCenterConnection> | null = null;
+
 /**
- * Re-reads what Command Center offers (models, tools, the company brief) when the saved copy has no brief or is more
- * than six hours old: a worker start picks up a new brief without waiting for the token's renewal.
+ * Reads again what Command Center offers this person (who they are, the models and the company's choice, the tools,
+ * the brief) with the access token there is, renewing it only when Command Center refuses it. One read at a time.
  */
-export async function refreshIfStale(maxAgeMs = 6 * 60 * 60_000): Promise<void> {
+export function resyncCommandCenter(): Promise<CommandCenterConnection> {
+  resyncing ??= (async () => {
+    const connection = await freshConnection();
+    try {
+      return await saveConnection(connection.url, connection.clientId, {
+        accessToken: connection.accessToken,
+        refreshToken: connection.refreshToken,
+        expiresAt: connection.expiresAt,
+      });
+    } catch (error) {
+      // Another page renewed the token meanwhile, or Command Center restarted: renewing reads everything again too.
+      if (error instanceof CommandCenterError && error.status === 401) return renewCommandCenter();
+      throw error;
+    }
+  })().finally(() => {
+    resyncing = null;
+  });
+  return resyncing;
+}
+
+/**
+ * Reads what Command Center offers again when the saved copy is older than `maxAgeMs` (by when it was read, not by the
+ * brief, which is read on its own every ten minutes). Before 2026-12-03 the models and tools were read only when the
+ * sign-in renewed, about every 12 hours, and reloading the extension did not change that: the first call after
+ * Command Center added five tools and a new company model still ran on the old model with none of the new tools.
+ * Waits at most `waitMs`; a slow read finishes on its own. A failure keeps the copy there was.
+ */
+export async function freshCommandCenter(maxAgeMs = FRESH_CONNECTION_MS, waitMs = Infinity): Promise<void> {
   const connection = await commandCenterStorage.get();
   if (!connection) return;
-  const at = Date.parse(connection.knowledge?.at ?? connection.syncedAt);
-  if (connection.knowledge && Number.isFinite(at) && Date.now() - at < maxAgeMs) return;
-  await renewCommandCenter();
+  const at = Date.parse(connection.syncedAt);
+  if (Number.isFinite(at) && Date.now() - at < maxAgeMs) return;
+  const read = resyncCommandCenter().then(
+    () => undefined,
+    error => console.warn('[command-center] not read again', error),
+  );
+  if (waitMs === Infinity) return read;
+  await Promise.race([read, new Promise<void>(resolve => setTimeout(resolve, waitMs))]);
 }
 
 /** Clears a view-as and its notice (sign-out, an ended sign-in). */

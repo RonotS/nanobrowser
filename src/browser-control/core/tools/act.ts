@@ -3,7 +3,7 @@
 import { LayerError } from '../../protocol/errors';
 import type { ClickArgs, HoverArgs, ScrollArgs, Target } from '../../protocol/schemas';
 import type { ActionReceipt } from '../../protocol/results';
-import type { ScrollInfo } from '../../probe';
+import type { ScrollLink } from '../../probe';
 import type { ToolContext, ToolOutcome } from '../controller';
 import { resolveTarget } from '../interaction/resolve';
 import type { ResolvedTarget } from '../interaction/resolve';
@@ -16,7 +16,12 @@ import type { GateResult } from '../interaction/gate';
 import { checkCancelled } from '../controller';
 import type { DialogInfo } from '../interaction/pointer';
 import { withPageState } from './navigate';
-import { dialogDetail } from '../text';
+import { dialogDetail, quote } from '../text';
+import { nodeAtViewportPoint } from '../geometry';
+import type { Point } from '../geometry';
+import type { FrameRecord } from '../ports';
+import { shownName } from '../refs';
+import { atEnd, atStart, chainOffsets, movedLinks, primaryOf, scrollEffect } from '../interaction/scroll-report';
 
 /** Runs fn with a resolved target and always releases the probe's handle on it. */
 export async function withTarget<T>(
@@ -176,24 +181,78 @@ export async function hover(ctx: ToolContext, args: HoverArgs): Promise<ToolOutc
 
 const SCROLL_SETTLE_MS = 1_000;
 
-async function scrollState(ctx: ToolContext, target: ResolvedTarget | null): Promise<ScrollInfo> {
-  const probe = ctx.tab().probe!;
-  if (target) return probe.call<ScrollInfo>(target.frame, target.objectId, 'scrollInfo');
-  const frames = await (await ctx.attach()).topology.frames();
-  return probe.callGlobal<ScrollInfo>(frames[0], 'scrollInfo', null);
+/**
+ * Where a scroll is measured: the scroll chain over an element of a frame (what the wheel scrolls there, nearest
+ * first, ending with the page), or the frame's page alone when there is no element.
+ */
+interface ScrollSource {
+  frame: FrameRecord;
+  objectId: string | null;
 }
 
-/** Polls the offset until it stops changing (smooth scrolling animates), within a budget. */
-async function settleScroll(ctx: ToolContext, target: ResolvedTarget | null, before: ScrollInfo): Promise<ScrollInfo> {
+async function chainOf(ctx: ToolContext, source: ScrollSource, describe = false): Promise<ScrollLink[]> {
+  const probe = ctx.tab().probe!;
+  return source.objectId
+    ? probe.call<ScrollLink[]>(source.frame, source.objectId, 'scrollChain', describe)
+    : probe.callGlobal<ScrollLink[]>(source.frame, 'scrollChain', null, describe);
+}
+
+/**
+ * A scroll with no target is measured over the element under the wheel in the main frame: over a modal's list the
+ * wheel scrolls the list, not the page behind it. Anything else (a frame there, nothing there) is measured on the page.
+ */
+async function sourceUnder(
+  ctx: ToolContext,
+  point: Point,
+): Promise<{ source: ScrollSource; release?: () => Promise<void> }> {
+  const { cdp, topology } = await ctx.attach();
+  const probe = ctx.tab().probe!;
+  const main = (await topology.frames())[0];
+  const hit = await nodeAtViewportPoint(cdp, main.sessionId, point);
+  if (hit && hit.frameId === main.frameId) {
+    try {
+      const objectId = await probe.resolve(main, hit.backendNodeId);
+      return { source: { frame: main, objectId }, release: () => probe.release(main, objectId) };
+    } catch {
+      // The element went away; the page is measured.
+    }
+  }
+  return { source: { frame: main, objectId: null } };
+}
+
+/**
+ * A box of the chain named for the receipt: "the page", the ref the session was shown for the element with its role
+ * and name, or else the element's description (tag, classes and text).
+ */
+async function nameOfLink(ctx: ToolContext, source: ScrollSource, link: ScrollLink): Promise<string> {
+  if (link.page) return 'the page';
+  const tab = ctx.tab();
+  if (source.objectId) {
+    const backendNodeId = await tab
+      .probe!.callForNode(source.frame, source.objectId, 'scrollChainNode', link.id)
+      .catch(() => null);
+    const record =
+      backendNodeId !== null
+        ? ctx.controller.registry.findLive(tab.tabId, source.frame.frameId, source.frame.loaderId, backendNodeId)
+        : undefined;
+    if (record && ctx.session.known.has(tab.tabId, record.ref)) {
+      return `[${record.ref}] ${record.print.role} ${quote(shownName(record.print), 60)}`;
+    }
+  }
+  return link.description ? `the scrollable element ${quote(link.description, 80)}` : 'a scrollable element';
+}
+
+/** Polls the chain's offsets until they stop changing (smooth scrolling animates), within a budget. */
+async function settleScroll(ctx: ToolContext, source: ScrollSource, before: ScrollLink[]): Promise<ScrollLink[]> {
   const start = performance.now();
   let last = before;
   let still = 0;
   while (performance.now() - start < SCROLL_SETTLE_MS) {
     await new Promise(resolve => setTimeout(resolve, 50));
-    const now = await scrollState(ctx, target);
-    still = now.top === last.top && now.left === last.left ? still + 1 : 0;
+    const now = await chainOf(ctx, source);
+    still = chainOffsets(now) === chainOffsets(last) ? still + 1 : 0;
     last = now;
-    if (still >= 2 && (now.top !== before.top || now.left !== before.left || performance.now() - start > 300)) break;
+    if (still >= 2 && (chainOffsets(now) !== chainOffsets(before) || performance.now() - start > 300)) break;
   }
   return last;
 }
@@ -218,9 +277,17 @@ export async function scroll(ctx: ToolContext, args: ScrollArgs): Promise<ToolOu
       return withPageState(ctx, args.observe, { receipt });
     });
   }
+  // The wheel scrolls the nearest scrolling box over the pointer: the target itself when it scrolls, else the box it
+  // is in (a list around a row), else the page. That box is what is measured, with the boxes the wheel can pass to.
   const run = async (container: ResolvedTarget | null): Promise<ToolOutcome> => {
-    let point;
+    let point: Point;
+    let source: ScrollSource;
+    let release: (() => Promise<void>) | undefined;
+    let initial: ScrollLink[];
     if (container) {
+      source = { frame: container.frame, objectId: container.objectId };
+      // Measured before the target is brought into view: that movement is part of this scroll too.
+      initial = await chainOf(ctx, source, true);
       const needs = { pointer: true, overControls: true, budgetMs: args.timeoutMs };
       point = (await waitForActionable(ctx, container, needs)).point;
     } else {
@@ -230,49 +297,85 @@ export async function scroll(ctx: ToolContext, args: ScrollArgs): Promise<ToolOu
         'Page.getLayoutMetrics',
       );
       point = { x: m.cssLayoutViewport.clientWidth / 2, y: m.cssLayoutViewport.clientHeight / 2 };
+      ({ source, release } = await sourceUnder(ctx, point));
+      initial = await chainOf(ctx, source, true);
     }
-    const before = await scrollState(ctx, container);
-    let deltaY: number;
-    let deltaX = 0;
-    if (args.to === 'top') deltaY = -before.top - 1;
-    else if (args.to === 'bottom') deltaY = before.height - before.top;
-    else if (args.by?.px !== undefined) deltaY = args.by.px;
-    else deltaY = Math.round((args.by?.pages ?? 1) * before.clientHeight * 0.9);
-    if (args.to === 'top') deltaX = 0;
-    let outcome = await dispatchWheel(ctx, point, deltaX, deltaY);
-    let after = await settleScroll(ctx, container, before);
-    // Chrome limits how far one wheel event travels. "To the top" and "to the bottom" are one action made of up to
-    // five wheel events, sent until the edge is reached; this is the mechanism, not a retry after a failure.
-    for (let i = 1; i < 5 && (args.to === 'top' || args.to === 'bottom'); i++) {
-      const done = args.to === 'top' ? after.top <= 0 : after.top + after.clientHeight >= after.height - 1;
-      if (done) break;
-      const previous = after;
-      outcome = await dispatchWheel(ctx, point, 0, args.to === 'top' ? -after.top - 1 : after.height - after.top);
-      after = await settleScroll(ctx, container, previous);
-      if (after.top === previous.top) break;
+    try {
+      const before = container ? await chainOf(ctx, source) : initial;
+      const aimed = initial[0].id;
+      const box = primaryOf(before, aimed);
+      let deltaY: number;
+      let deltaX = 0;
+      if (args.to === 'top') deltaY = -box.top - 1;
+      else if (args.to === 'bottom') deltaY = box.height - box.top;
+      else if (args.by?.px !== undefined) deltaY = args.by.px;
+      else deltaY = Math.round((args.by?.pages ?? 1) * box.clientHeight * 0.9);
+      if (args.to === 'top') deltaX = 0;
+      // A box already at the edge asked for gets no wheel: Chrome would pass it to the box around it (the page behind
+      // a modal), which is not what was asked.
+      const already = args.to === 'top' ? atStart(box) : args.to === 'bottom' ? atEnd(box) : false;
+      let outcome: { dispatched: boolean | 'unknown' } = already
+        ? { dispatched: false }
+        : await dispatchWheel(ctx, point, deltaX, deltaY);
+      let after = already ? before : await settleScroll(ctx, source, before);
+      // Chrome limits how far one wheel event travels. "To the top" and "to the bottom" are one action made of up to
+      // five wheel events, sent until the box reaches its edge; this is the mechanism, not a retry after a failure.
+      // Once the box stops moving, no more are sent: the wheel would pass to the box around it.
+      for (let i = 1; i < 5 && !already && (args.to === 'top' || args.to === 'bottom'); i++) {
+        const now = primaryOf(after, aimed);
+        if (args.to === 'top' ? atStart(now) : atEnd(now)) break;
+        const previous = after;
+        outcome = await dispatchWheel(ctx, point, 0, args.to === 'top' ? -now.top - 1 : now.height - now.top);
+        after = await settleScroll(ctx, source, previous);
+        if (primaryOf(after, aimed).top === now.top) break;
+      }
+      // The receipt's target names the aimed box when it is the target itself, or with no target the box under the
+      // wheel (the page, or a list over it); a signal names every other box.
+      const first = initial[0];
+      const named = container ? (first.self ? first.id : undefined) : first.id;
+      const moved = movedLinks(initial, after);
+      const names = new Map<number, string>();
+      for (const link of [first, ...moved.map(m => m.link)]) {
+        if (!names.has(link.id)) names.set(link.id, await nameOfLink(ctx, source, link));
+      }
+      const nameOf = (link: ScrollLink) => names.get(link.id) ?? 'an element';
+      const { verdict, signals } = scrollEffect(initial, after, { deltaY, named, nameOf });
+      if (already) signals.push(`already at the ${args.to === 'top' ? 'top' : 'end'}: no wheel was sent`);
+      const start = primaryOf(initial, aimed);
+      const end = primaryOf(after, aimed);
+      const receipt: ActionReceipt = {
+        action: 'scroll',
+        target: container
+          ? `[${container.record.ref}] ${container.description}`
+          : first.page
+            ? 'page'
+            : `${nameOf(first)}, under the middle of the viewport`,
+        mechanism: 'pointer',
+        dispatched: outcome.dispatched,
+        effect: { verdict, signals },
+      };
+      return withPageState(ctx, args.observe, {
+        receipt,
+        data: {
+          before: { top: start.top, left: start.left },
+          after: { top: end.top, left: end.left },
+          atEnd: atEnd(end),
+          atStart: atStart(end),
+          // Every box that moved, when one of them is not the box the receipt's target names.
+          ...(moved.some(m => m.link.id !== named)
+            ? {
+                scrolled: moved.map(m => ({
+                  element: nameOf(m.link),
+                  before: { top: m.before.top, left: m.before.left },
+                  after: { top: m.after.top, left: m.after.left },
+                })),
+              }
+            : {}),
+        },
+      });
+    } finally {
+      await release?.();
     }
-    const moved = after.top - before.top;
-    const atEnd = after.top + after.clientHeight >= after.height - 1;
-    const atStart = after.top <= 0;
-    const signals = [`offset ${Math.round(before.top)} → ${Math.round(after.top)} px`];
-    if (deltaY > 0 && atEnd) signals.push('end reached');
-    if (deltaY < 0 && atStart) signals.push('top reached');
-    const receipt: ActionReceipt = {
-      action: 'scroll',
-      target: container ? `[${container.record.ref}] ${container.description}` : 'page',
-      mechanism: 'pointer',
-      dispatched: outcome.dispatched,
-      effect: { verdict: moved !== 0 ? 'changed' : 'none', signals },
-    };
-    return withPageState(ctx, args.observe, {
-      receipt,
-      data: {
-        before: { top: before.top, left: before.left },
-        after: { top: after.top, left: after.left },
-        atEnd,
-        atStart,
-      },
-    });
   };
   return args.target ? withTarget(ctx, args.target, run) : run(null);
 }

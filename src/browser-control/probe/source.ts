@@ -28,6 +28,11 @@ export interface ProbeState {
   multiple: boolean;
   /** The element has focus (through shadow roots). */
   focused: boolean;
+  /**
+   * Drawn as nothing: a box at most 1 CSS px wide or high, or one clipped to nothing (the screen-reader-only pattern,
+   * such as Tailwind's `sr-only`). There is nothing on it to click.
+   */
+  visuallyHidden: boolean;
 }
 
 /** Structural facts for the sensitivity classifier; the probe never decides the category. */
@@ -138,6 +143,18 @@ export interface ScrollInfo {
   clientWidth: number;
 }
 
+/** One element of a scroll chain: what the wheel can scroll, from an element up to the page. */
+export interface ScrollLink extends ScrollInfo {
+  /** The same for the same element in this document, so a measurement after a scroll matches the one before. */
+  id: number;
+  /** The document's scrolling element: the page. */
+  page: boolean;
+  /** The element the chain was asked for (or the label standing in for a hidden checkbox or radio). */
+  self: boolean;
+  /** The element's description (`describe`), when asked for. */
+  description?: string;
+}
+
 /** Page-level facts for effect evidence version 2. */
 export interface PageFacts {
   /** Text of alert and live regions. */
@@ -166,6 +183,8 @@ export interface ProbeApi {
   readGuard(): GuardReport;
   disarm(): void;
   scrollInfo(el: Element | null): ScrollInfo;
+  scrollChain(el: Element | null, describe?: boolean): ScrollLink[];
+  scrollChainNode(el: Element | null, id: number): Element | null;
   viewport(): { width: number; height: number };
   selectOption(el: Element, values: string[]): OptionResult;
   selectedOptions(el: Element): SelectedOption[];
@@ -417,6 +436,111 @@ export function probeMain(): void {
   const BLOCKS =
     'form, dialog, [role=dialog], [role=alertdialog], [role=menu], [role=listbox], article, section, li, tr, table, main, nav';
 
+  /**
+   * Drawn as nothing: a box at most 1 CSS px wide or high, or a positioned box clipped to nothing with `clip` or
+   * `clip-path` (the screen-reader-only pattern: Tailwind's `sr-only`, Bootstrap's `visually-hidden`).
+   */
+  const visuallyHidden = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) return true;
+    const cs = getComputedStyle(el);
+    const positioned = cs.position === 'absolute' || cs.position === 'fixed';
+    if (positioned && /^rect\(\s*0(px)?,?\s+0(px)?,?\s+0(px)?,?\s+0(px)?\s*\)$/.test(cs.clip)) return true;
+    return /^inset\(\s*(50|100)%\s*\)$/.test(cs.clipPath);
+  };
+
+  /**
+   * A checkbox or radio that draws nothing of its own (not rendered, or visually hidden) is used through its rendered
+   * label: the label is what is clicked and what sits in the page's layout. Null for anything else.
+   */
+  const hiddenToggleLabel = (el: Element): Element | null => {
+    if (el.tagName !== 'INPUT' || !['checkbox', 'radio'].includes((el as HTMLInputElement).type)) return null;
+    const drawn =
+      el.getClientRects().length > 0 &&
+      (typeof (el as any).checkVisibility !== 'function' ||
+        (el as any).checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) &&
+      !visuallyHidden(el);
+    return drawn ? null : api.labelFor(el);
+  };
+
+  /** Parent in the flat tree: the slot a node is assigned to, a shadow root's host, otherwise the parent node. */
+  const flatParent = (n: Node): Node | null => (n as Element).assignedSlot ?? composedParent(n);
+
+  const scrollInfoOf = (e: Element): ScrollInfo => ({
+    top: e.scrollTop,
+    left: e.scrollLeft,
+    height: e.scrollHeight,
+    width: e.scrollWidth,
+    clientHeight: e.clientHeight,
+    clientWidth: e.clientWidth,
+  });
+
+  /** A box the wheel scrolls: overflow auto or scroll on an axis with more content than room. */
+  const wheelScrollable = (el: Element, cs: CSSStyleDeclaration): boolean =>
+    (/^(auto|scroll|overlay)$/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) ||
+    (/^(auto|scroll|overlay)$/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1);
+
+  /** Whether an element is the containing block of a descendant positioned `absolute` or `fixed`. */
+  const containsPositioned = (cs: CSSStyleDeclaration, position: string): boolean =>
+    (position === 'absolute' && cs.position !== 'static') ||
+    cs.transform !== 'none' ||
+    cs.perspective !== 'none' ||
+    cs.filter !== 'none' ||
+    ((cs as any).backdropFilter ?? 'none') !== 'none' ||
+    /\b(paint|layout|strict|content)\b/.test(cs.contain) ||
+    /\b(transform|perspective|filter)\b/.test(cs.willChange) ||
+    ((cs as any).containerType ?? 'normal') !== 'normal';
+
+  /** Ids of scroll-chain elements, so measurements taken before and after a scroll can be matched. */
+  const scrollIds = new WeakMap<Element, number>();
+  let nextScrollId = 1;
+  const scrollIdOf = (el: Element): number => {
+    let id = scrollIds.get(el);
+    if (id === undefined) {
+      id = nextScrollId++;
+      scrollIds.set(el, id);
+    }
+    return id;
+  };
+
+  /**
+   * What the wheel scrolls over an element, nearest first, ending with the page: the element itself if it scrolls,
+   * then each scrolling box among its containing blocks. A box positioned absolute or fixed is moved only by the
+   * scrolling boxes around its containing block (an `sr-only` input in a list whose positioned ancestor is outside the
+   * list does not move with the list), so the boxes in between are skipped, as Chrome's scroll chain skips them. A
+   * hidden checkbox or radio starts from its label, which is where the pointer is.
+   */
+  const scrollChainOf = (start: Node | null): Array<{ el: Element; self: boolean }> => {
+    const root = (document.scrollingElement ?? document.documentElement) as Element;
+    const html = document.documentElement;
+    const body = document.body;
+    const htmlStyle = getComputedStyle(html);
+    // The body's overflow belongs to the viewport while the root element's is visible: the body is then no scroller.
+    const bodyIsViewport = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
+    const chain: Array<{ el: Element; self: boolean }> = [];
+    const add = (el: Element, cs: CSSStyleDeclaration, self: boolean) => {
+      if (el === root || el === html || (el === body && bodyIsViewport)) return;
+      if (wheelScrollable(el, cs)) chain.push({ el, self });
+    };
+    let from: Element | null =
+      start && start.nodeType !== 1 ? (start as Node).parentElement : (start as Element | null);
+    if (from) from = hiddenToggleLabel(from) ?? from;
+    if (from && from.isConnected) {
+      const own = getComputedStyle(from);
+      add(from, own, true);
+      let position = own.position;
+      for (let n = flatParent(from); n && n.nodeType === 1; n = flatParent(n)) {
+        const el = n as Element;
+        const cs = getComputedStyle(el);
+        if ((position === 'absolute' || position === 'fixed') && !containsPositioned(cs, position)) continue;
+        add(el, cs, false);
+        position = cs.position;
+      }
+    }
+    chain.push({ el: root, self: false });
+    return chain;
+  };
+
   const api = {
     version: 1,
 
@@ -472,6 +596,7 @@ export function probeMain(): void {
           const own = el.getRootNode() as Document | ShadowRoot;
           return a === el || own.activeElement === el;
         })(),
+        visuallyHidden: visuallyHidden(el),
       };
     },
 
@@ -1064,15 +1189,29 @@ export function probeMain(): void {
 
     /** Scroll offsets and sizes of an element, or of the document when el is null. */
     scrollInfo(el: Element | null) {
-      const e = (el ?? document.scrollingElement ?? document.documentElement) as Element;
-      return {
-        top: e.scrollTop,
-        left: e.scrollLeft,
-        height: e.scrollHeight,
-        width: e.scrollWidth,
-        clientHeight: e.clientHeight,
-        clientWidth: e.clientWidth,
-      };
+      return scrollInfoOf((el ?? document.scrollingElement ?? document.documentElement) as Element);
+    },
+
+    /**
+     * The scroll chain over an element (`scrollChainOf`), or the page alone when el is null: each element's offsets
+     * and sizes, an id to match it in a later measurement, and its description when asked for.
+     */
+    scrollChain(el: Element | null, describe = false) {
+      return scrollChainOf(el).map(({ el: e, self }) => {
+        const page = e === (document.scrollingElement ?? document.documentElement);
+        return {
+          ...scrollInfoOf(e),
+          id: scrollIdOf(e),
+          page,
+          self,
+          ...(describe ? { description: page ? 'the page' : api.describe(e) } : {}),
+        };
+      });
+    },
+
+    /** The element of the scroll chain over el (or of the page alone) with that id, or null. */
+    scrollChainNode(el: Element | null, id: number) {
+      return scrollChainOf(el).find(link => scrollIds.get(link.el) === id)?.el ?? null;
     },
 
     /** A short description of an element for messages: tag, id, classes, role and text (`shownText`). */

@@ -2,6 +2,7 @@
 // Their messages, the answers, one short label per step, and generated or saved files by name. Never the text of
 // pages, never screenshots, and never what was typed into a page: a step names its target, not its value.
 import type { DisplayEntry, ToolRow } from '@src/ui/protocol';
+import { helperState } from './helpers';
 
 export interface HistoryStep {
   tool: string;
@@ -92,6 +93,14 @@ export function historyTranscript(entries: DisplayEntry[]): HistoryItem[] {
         break;
       case 'download':
         out.push({ kind: 'file', text: '', at: e.at, name: e.name });
+        break;
+      // A helper's result reads as a note of the app's in Command Center's history: the main agent did not write it.
+      case 'helper':
+        out.push({
+          kind: 'notice',
+          text: cut(`Helper "${e.title}" ${helperState(e.status)}: ${e.text}`, 2_000),
+          at: e.at,
+        });
         break;
     }
   }

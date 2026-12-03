@@ -7,7 +7,7 @@ import { activeBranch, appendEntry, createConversation } from '@src/store/conver
 import { closeDb } from '@src/store/db';
 import { AgentLoop } from '../loop';
 import type { LoopOptions } from '../loop';
-import { clearsDebt, createsDebt } from '../completion';
+import { announcedNextStep, clearsDebt, createsDebt } from '../completion';
 import { toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, failed, ok, receipt } from '../testing/fake-layer';
 
@@ -197,6 +197,77 @@ describe('ending with plain text', () => {
     );
     expect(notes).toBe(1);
     expect(end).toMatchObject({ status: 'done', outcome: 'partial' });
+  });
+});
+
+describe('an answer that only says what comes next (2026-12-03)', () => {
+  it("finds the closing promise in the endings of Aaron's call, and leaves real answers alone", () => {
+    // Three runs in one call ended on these; the voice read them out and nothing more happened.
+    for (const text of [
+      "That was the last one. I'll check that no active client is left unassigned.",
+      'Accounts that were "Unassigned" now show Anthony Graves. I\'ll open the Buyers dropdown to see the counts.',
+      'I\'m now at the bottom of the directory. I\'ll count the rows with Anthony Graves and look for any that still show "Assign".',
+      "That's the last one. Now I'll just double check that no active client is left out.",
+      '- 24 done\n- **Next:** let me verify the rest.',
+      "Ten are done. I'm checking how many are left.",
+    ]) {
+      expect(announcedNextStep(text), text).not.toBeNull();
+    }
+    for (const text of [
+      'Yes, everything is assigned to Anthony Graves. All 46 active clients show him.',
+      'Want me to go through the ad account alerts now?',
+      'Done. Let me know if you want the paused ones too.',
+      "I'll do it that way next time.",
+      "Saved. I'll keep an eye on the sync.",
+      "I can reassign the paused ones as well if you'd like.",
+      "I'll do the rest if you say so.",
+      '',
+    ]) {
+      expect(announcedNextStep(text), text).toBeNull();
+    }
+  });
+
+  it('sends a done that ends on a promise back once, then accepts what comes', async () => {
+    const promise = "That was the last one. I'll check that no client is left unassigned.";
+    const { end, texts } = await run(
+      [
+        { toolCalls: [call('read', {}, 'r')] },
+        doneCall('success', 'd1', promise),
+        { toolCalls: [call('read', {}, 'r2')] },
+        doneCall('success', 'd2', 'All 46 active clients are assigned to Anthony Graves.'),
+      ],
+      new FakeLayer(),
+    );
+    expect(texts.d1).toMatch(/^refused: your answer ends with what you will do next \("I'll check/);
+    expect(end).toMatchObject({
+      status: 'done',
+      outcome: 'success',
+      summary: 'All 46 active clients are assigned to Anthony Graves.',
+    });
+  });
+
+  it('only once a run: a second promise ends it, and done(failed) is never sent back', async () => {
+    const twice = await run(
+      [doneCall('success', 'd1', "I'll check the counts."), doneCall('partial', 'd2', "I'll check the counts.")],
+      new FakeLayer(),
+    );
+    expect(twice.end).toMatchObject({ status: 'done', outcome: 'partial' });
+    const failed = await run([doneCall('failed', 'd1', "The page is down. I'll try again later.")], new FakeLayer());
+    expect(failed.end).toMatchObject({ status: 'failed', outcome: 'failed' });
+  });
+
+  it('a plain reply that ends on a promise gets one note and the run goes on', async () => {
+    const { end, notes } = await run(
+      [
+        { toolCalls: [call('read', {}, 'r')] },
+        { text: "Twenty-four are done. I'll check what's left." },
+        { toolCalls: [call('read', {}, 'r2')] },
+        { text: 'All 25 are done.' },
+      ],
+      new FakeLayer(),
+    );
+    expect(notes).toBe(1);
+    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
   });
 });
 

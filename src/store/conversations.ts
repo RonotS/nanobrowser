@@ -41,6 +41,8 @@ export async function createConversation(init: {
   temporary?: boolean;
   /** What the panel opened it for (see Conversation.topic). */
   topic?: ConversationTopic;
+  /** The main conversation of a helper's chat (see Conversation.helperOf). */
+  helperOf?: string;
 }): Promise<Conversation> {
   const at = now();
   const conversation: Conversation = {
@@ -54,6 +56,7 @@ export async function createConversation(init: {
     status: 'idle',
     ...(init.temporary ? { temporary: true } : {}),
     ...(init.topic ? { topic: init.topic } : {}),
+    ...(init.helperOf ? { helperOf: init.helperOf } : {}),
   };
   await (await db()).put('conversations', conversation);
   return conversation;

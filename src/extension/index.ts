@@ -8,7 +8,7 @@ import { upgradeFromOldVersion } from './upgrade';
 import { analyticsReady, listenForSwitches, recordInstall } from './analytics';
 import { DATA_REQUEST } from '@src/ui/protocol';
 import { settingsStorage } from '@src/store/settings';
-import { refreshIfStale } from '@src/store/command-center';
+import { freshCommandCenter } from '@src/store/command-center';
 import { START_SWEEP_DELAY_MS } from './temporary';
 import { listenForNotes } from './meet-notes';
 
@@ -23,6 +23,9 @@ listenForNotes();
 // The welcome page and the first shortcut on install. Unattended check builds are installed on every run, so they
 // skip both.
 chrome.runtime.onInstalled.addListener(details => {
+  // A reload or an update of the extension reads Command Center again at once: a new build is often loaded right
+  // after Command Center changed what it offers (2026-12-03).
+  void freshCommandCenter(0);
   if (details.reason === 'update') {
     console.info(`[install] updated from ${details.previousVersion}`);
     // Nanobrowser's What's new card is not shown: its highlights describe Nanobrowser's releases, not Bash AI's.
@@ -47,8 +50,8 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
 });
 chrome.alarms?.onAlarm.addListener(() => undefined);
 void runManager.restore().catch(error => console.error('[runs] restore failed', error));
-// The company brief and Command Center's tools, read again when the saved copy is old or has no brief.
-void refreshIfStale().catch(error => console.warn('[command-center] refresh failed', error));
+// What Command Center offers (models, tools, the brief), read again when the saved copy is more than 15 minutes old.
+void freshCommandCenter();
 // A temporary chat left by a panel that crashed or a worker that stopped goes, once the open panels have connected again.
 setTimeout(
   () => void runManager.sweepTemporary().catch(error => console.warn('[temporary] start sweep failed', error)),

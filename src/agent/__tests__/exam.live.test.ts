@@ -10,6 +10,7 @@
 //   NB_EXAM_ONLY=id,id     some cases
 //   NB_EXAM_TRIALS=1       each case that many times (default 2, Aaron 2026-12-02); a case passes only when every run does
 //   NB_EXAM_PARALLEL=3     cases at once, after the first (which fills the prompt cache for the rest)
+//   NB_EXAM_HELPERS=0      without the helper tools and rules, to see what they change
 //   NB_EXAM_OUT=<file>     every run as JSON: steps, answer, grade, tokens. Answers can quote the brief: keep it out too.
 // Nothing real is read or changed: the page is the tests' fake one and Command Center is the exam's made-up company.
 // Each run costs model tokens: about fifteen cases of three to eight requests, most of them read from the prompt cache.

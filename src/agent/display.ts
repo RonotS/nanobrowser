@@ -1,7 +1,7 @@
 // What the panel draws for a branch: the user's messages, the agent's replies with a row per tool call, and notices.
 // Notes for the model (app-owned messages) are not shown.
 import type { AttachmentRef, DisplayEntry, ToolRow } from '@src/ui/protocol';
-import type { Entry, EntryOf } from '@src/store/types';
+import type { Entry, EntryOf, RunStatus } from '@src/store/types';
 
 export function userText(entry: EntryOf<'message'>): string {
   return entry.message.parts
@@ -107,6 +107,18 @@ export function toDisplay(branch: Entry[]): DisplayEntry[] {
         prompt: string;
       };
       out.push({ kind: 'media', id: e.id, ...data, at: e.at });
+    } else if (e.type === 'ui' && e.kind === 'helper') {
+      const data = e.data as { helperId: string; title: string; status: RunStatus; text: string; tabId?: number };
+      out.push({
+        kind: 'helper',
+        id: e.id,
+        helperId: data.helperId,
+        title: data.title,
+        status: data.status,
+        text: data.text,
+        ...(data.tabId !== undefined ? { tabId: data.tabId } : {}),
+        at: e.at,
+      });
     } else if (e.type === 'ui' && e.kind === 'notice') {
       const data = e.data as { text: string; tone?: 'info' | 'warn' | 'error' };
       out.push({ kind: 'notice', id: e.id, text: data.text, tone: data.tone ?? 'info', at: e.at });

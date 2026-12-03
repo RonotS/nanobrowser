@@ -34,3 +34,10 @@ describe('temporary chats', () => {
     expect(temporaryToDrop([young], new Set(), new Set(), NOW + MIN_AGE_MS)).toEqual(['new']);
   });
 });
+
+describe("a helper's chat (2026-12-03)", () => {
+  it("stays out of Command Center history: its first message is the main agent's, not the person's", () => {
+    expect(savedToCommandCenter({ helperOf: 'main' })).toBe(false);
+    expect(savedToCommandCenter({})).toBe(true);
+  });
+});

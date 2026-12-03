@@ -68,10 +68,11 @@ function nestedHit(error: LayerError): boolean {
   return error.code === 'OBSCURED' && (error.details as { kind?: string } | undefined)?.kind === 'nested';
 }
 
-async function scrollIntoView(ctx: ToolContext, target: ResolvedTarget): Promise<void> {
+/** Brings the target, or the node that stands in for it (a hidden checkbox's label), into view. */
+async function scrollIntoView(ctx: ToolContext, target: ResolvedTarget, node?: number): Promise<void> {
   const { cdp } = await ctx.attach();
   await cdp
-    .send(target.frame.sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.record.backendNodeId })
+    .send(target.frame.sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: node ?? target.record.backendNodeId })
     .catch(() => undefined);
   // An out-of-process frame scrolls only its own document; bring each owner iframe into view in its parent too.
   const byId = new Map(target.frames.map(f => [f.frameId, f]));
@@ -108,13 +109,21 @@ async function checkOnce(ctx: ToolContext, target: ResolvedTarget, needs: Needs)
   const name = target.description;
   const state = await probe.call<ProbeState>(target.frame, target.objectId, 'state');
   if (!state.connected) throw new LayerError('NODE_DETACHED', `${name} is no longer in the page`);
-  await scrollIntoView(ctx, target);
+  let quad = state.visible ? await firstQuad(ctx, target) : null;
+  // A native checkbox or radio that draws nothing of its own is clicked through its visible label, at a point off any
+  // link or control inside the label: one that is not rendered, and one that is visually hidden (the screen-reader-only
+  // pattern, a 1 × 1 px box clipped to nothing) when it has a label. The label is what is brought into view: a visually
+  // hidden input positioned against an ancestor outside a scrolling list does not move with the list, so scrolling the
+  // input into view leaves its label where it was.
+  const toggle = needs.pointer && (state.type === 'checkbox' || state.type === 'radio');
+  const label =
+    toggle && (!quad || state.visuallyHidden)
+      ? await probe.callForNode(target.frame, target.objectId, 'labelFor').catch(() => null)
+      : null;
+  const viaLabel = toggle && (!quad || label !== null);
+  await scrollIntoView(ctx, target, label ?? undefined);
   if (!state.enabled) throw new LayerError('DISABLED', `${name} is disabled`);
   if (needs.editable && !state.editable) throw new LayerError('NOT_EDITABLE', `${name} does not accept text`);
-  let quad = state.visible ? await firstQuad(ctx, target) : null;
-  // A hidden native checkbox or radio is clicked through its visible label, at a point off any link or control
-  // inside the label.
-  const viaLabel = !quad && needs.pointer && (state.type === 'checkbox' || state.type === 'radio');
   const pointOf = async (): Promise<{ quad: Quad; point: Point } | null> => {
     if (!viaLabel) {
       const q = await firstQuad(ctx, target);
