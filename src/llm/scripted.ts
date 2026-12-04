@@ -6,7 +6,11 @@ import type { ChatModel } from './providers';
 
 export interface ScriptedReply {
   text?: string;
-  toolCalls?: Array<{ name: string; input: unknown; id?: string }>;
+  /**
+   * `inputChunks`: the call's arguments are streamed first, in these pieces of JSON (as a provider streams them), before
+   * the whole call, and before a `streamError`.
+   */
+  toolCalls?: Array<{ name: string; input: unknown; id?: string; inputChunks?: string[] }>;
   /** Default: 'tool-calls' when there are calls, else 'stop'. */
   finish?: 'stop' | 'length' | 'tool-calls' | 'content-filter' | 'error' | 'other';
   usage?: { input: number; output: number; reasoning?: number };
@@ -80,6 +84,13 @@ export class ScriptedModel {
             controller.enqueue({ type: 'text-delta', id: 't', delta: reply.text });
             controller.enqueue({ type: 'text-end', id: 't' });
           }
+          (reply.toolCalls ?? []).forEach((c, i) => {
+            if (!c.inputChunks) return;
+            const id = c.id ?? `call_${i + 1}`;
+            controller.enqueue({ type: 'tool-input-start', id, toolName: c.name });
+            for (const delta of c.inputChunks) controller.enqueue({ type: 'tool-input-delta', id, delta });
+            controller.enqueue({ type: 'tool-input-end', id });
+          });
           if (reply.streamError !== undefined) {
             controller.enqueue({ type: 'error', error: reply.streamError });
             controller.close();

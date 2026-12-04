@@ -79,6 +79,14 @@ export interface RetryPolicy {
 
 export const DEFAULT_RETRY: RetryPolicy = { attempts: 3, baseMs: 1000, maxMs: 30_000 };
 
+/** A tool call's arguments while they arrive. */
+export interface StreamingToolInput {
+  toolCallId: string;
+  toolName: string;
+  /** The JSON of the arguments so far, which may stop part way. */
+  json: string;
+}
+
 export interface TurnRequest {
   chat: ChatModel;
   system: string;
@@ -95,6 +103,11 @@ export interface TurnRequest {
   fallback?: false;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  /**
+   * The arguments of a call to one of `tools` as they stream, as the JSON so far (done's summary, shown as it is
+   * written). Once one has been passed on, an error ends the turn rather than retrying, as with text.
+   */
+  onToolInput?: { tools: readonly string[]; update(input: StreamingToolInput): void };
   retry?: RetryPolicy;
   /** For tests: how a retry waits. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -226,6 +239,8 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
     let finish: TurnFinish = 'other';
     let usage: TokenUsage | null = null;
     let failure: unknown;
+    // The arguments streaming for the calls `onToolInput` asked for, by call id.
+    const inputs = new Map<string, StreamingToolInput>();
     try {
       const result = streamText({
         model: request.chat.model,
@@ -252,6 +267,18 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
           case 'reasoning-delta':
             started = true;
             break;
+          case 'tool-input-start':
+            if (part.inputEncoding !== 'text' && request.onToolInput?.tools.includes(part.toolName))
+              inputs.set(part.id, { toolCallId: part.id, toolName: part.toolName, json: '' });
+            break;
+          case 'tool-input-delta': {
+            const input = inputs.get(part.id);
+            if (!input || !part.delta) break;
+            started = true;
+            input.json += part.delta;
+            request.onToolInput?.update({ ...input });
+            break;
+          }
           case 'tool-call': {
             started = true;
             const invalid = 'invalid' in part && part.invalid ? errorText(part.error) : undefined;

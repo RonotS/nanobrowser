@@ -86,6 +86,35 @@ describe('activity status line', () => {
     expect(text(html)).toContain('Thinking… 4s');
   });
 
+  it('an answer being written sits in its run, under its activity line, before and after its first reply', () => {
+    const blocks = (html: string) => html.match(/<li>/g)?.length ?? 0;
+    // The answer reveals from its first character in the panel, so here it is its block, still empty.
+    const inRun = (html: string, before = '') =>
+      new RegExp(`data-role="assistant"[^]*data-role="activity"[^]*${before}[^]*class="nb-answer"`).test(html);
+    const first = renderToStaticMarkup(
+      <Transcript
+        entries={[user('u', '2026-10-08T10:00:00.000Z')]}
+        streaming={{ id: 'a', text: 'The answer' }}
+        live={{ waiting: false }}
+      />,
+    );
+    expect(blocks(first)).toBe(2);
+    expect(inRun(first)).toBe(true);
+    const later = renderToStaticMarkup(
+      <Transcript
+        entries={[
+          user('u', '2026-10-08T10:00:00.000Z'),
+          reply('r', '2026-10-08T10:00:05.000Z', { text: 'Looking.', tools: [row('done')] }),
+        ]}
+        streaming={{ id: 'a', text: 'The answer' }}
+        live={{ waiting: false }}
+      />,
+    );
+    expect(blocks(later)).toBe(2);
+    expect(inRun(later, 'Looking\\.')).toBe(true);
+    expect(later.match(/class="nb-answer"/g)).toHaveLength(2);
+  });
+
   it('no block of a working run shows its answer line, also one a saved file split off', () => {
     const entries: DisplayEntry[] = [
       user('u', '2026-10-08T10:00:00.000Z'),

@@ -1,7 +1,7 @@
 // Answers as sanitised Markdown. The renderer builds React elements and never sets markup: raw HTML is dropped, only
 // http, https and mailto links survive and each shows its host, no bare address becomes a link, a remote image loads
 // only when clicked, and a link opens in an ordinary tab outside the agent's group.
-import { Children, isValidElement, useState } from 'react';
+import { Children, isValidElement, memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
@@ -197,17 +197,22 @@ const schema = {
   protocols: { href: ['http', 'https', 'mailto'], src: ['http', 'https'] },
 };
 
-export function Markdown({ text }: { text: string }) {
+const remarkPlugins = [remarkGfm];
+const rehypePlugins: NonNullable<Parameters<typeof ReactMarkdown>[0]['rehypePlugins']> = [[rehypeSanitize, schema]];
+const urlTransform = (url: string) => safeUrl(url);
+
+/** Parsed again only when its text changes: a panel update leaves every earlier answer as it is. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="nb-markdown">
       <ReactMarkdown
         skipHtml
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeSanitize, schema]]}
-        urlTransform={url => safeUrl(url)}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        urlTransform={urlTransform}
         components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});

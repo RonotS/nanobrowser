@@ -517,3 +517,135 @@ describe("pages of the company's own apps", () => {
     ]);
   });
 });
+
+describe('the answer as it is written', () => {
+  type Event = Parameters<LoopOptions['emit']>[0];
+  const streamedDone = (summary: string, chunks: string[], outcome = 'success') => ({
+    name: 'done',
+    input: { outcome, summary },
+    id: 'd',
+    inputChunks: chunks,
+  });
+  /** The text left streaming (shown as being written) once the events have all arrived, as the panel keeps it. */
+  const leftStreaming = (events: Event[]) => {
+    let streaming: { id: string; text: string } | null = null;
+    for (const e of events) {
+      if (e.type === 'message_start') streaming = { id: e.id, text: '' };
+      if (e.type === 'message_update') streaming = { id: e.id, text: e.text };
+      if (e.type === 'message_end' && streaming?.id === e.entry.id) streaming = null;
+      if (e.type === 'agent_end') streaming = null;
+    }
+    return streaming;
+  };
+
+  it("streams done's summary under its own id, which the answer keeps, below the text before it", async () => {
+    const events: Event[] = [];
+    const { c, loop } = await setup(
+      [
+        {
+          text: 'Looking.',
+          toolCalls: [streamedDone('All done.', ['{"outcome":"success","summ', 'ary":"All ', 'done."}'])],
+        },
+      ],
+      undefined,
+      { emit: e => events.push(e) },
+    );
+    const end = await loop.run();
+    expect(end).toMatchObject({ status: 'done', summary: 'All done.' });
+    const starts = events.filter(e => e.type === 'message_start').map(e => (e as { id: string }).id);
+    expect(starts).toHaveLength(2);
+    const [reply, answer] = starts;
+    const texts = events.flatMap(e =>
+      e.type === 'message_update' ? [`update ${e.id === answer ? 'answer' : 'reply'} ${e.text}`] : [],
+    );
+    expect(texts).toEqual(['update reply Looking.', 'update answer All ', 'update answer All done.']);
+    // The text before the answer ends first, so it stays where it is; the answer's entry is written under its id.
+    const ends = events.flatMap(e => (e.type === 'message_end' && e.entry.kind === 'assistant' ? [e.entry] : []));
+    expect(ends.map(e => [e.id === answer ? 'answer' : 'reply', e.text])).toEqual([
+      ['reply', 'Looking.'],
+      ['reply', 'Looking.'],
+      ['answer', 'All done.'],
+    ]);
+    expect(ends[0].id).toBe(reply);
+    const stored = (await activeBranch(c.id)).filter(
+      (e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'assistant',
+    );
+    expect(stored.at(-1)).toMatchObject({ id: answer, message: { parts: [{ type: 'text', text: 'All done.' }] } });
+    expect(leftStreaming(events.slice(0, -1))).toBeNull();
+  });
+
+  it('takes the answer away when done is refused, and the next answer gets an id of its own', async () => {
+    const events: Event[] = [];
+    const { loop } = await setup(
+      [
+        // A done that only says what comes next is sent back, so the run goes on.
+        {
+          toolCalls: [streamedDone('Half. Let me check the page.', ['{"summary":"Half', '. Let me check the page."}'])],
+        },
+        done(),
+      ],
+      undefined,
+      { emit: e => events.push(e) },
+    );
+    const end = await loop.run();
+    expect(end).toMatchObject({ status: 'done', summary: 'All done.' });
+    const half = events.find(e => e.type === 'message_update' && e.text === 'Half') as { id: string };
+    const answer = events.findLast(e => e.type === 'message_end' && e.entry.kind === 'assistant') as {
+      entry: { id: string; text: string };
+    };
+    expect(answer.entry).toMatchObject({ text: 'All done.' });
+    expect(answer.entry.id).not.toBe(half.id);
+    // Taken away before the next turn began, and never written.
+    const cleared = events.findIndex(e => e.type === 'message_update' && e.id === half.id && e.text === '');
+    const nextTurn = events.findIndex((e, i) => i > cleared && e.type === 'message_start');
+    expect(cleared).toBeGreaterThan(-1);
+    expect(nextTurn).toBeGreaterThan(cleared);
+    expect(events.some(e => e.type === 'message_end' && e.entry.id === half.id)).toBe(false);
+  });
+
+  it("streams the salvage call's summary too", async () => {
+    const events: Event[] = [];
+    const { loop } = await setup(
+      [
+        { toolCalls: [call('snapshot', {}, 'a')] },
+        {
+          toolCalls: [
+            streamedDone('Stopped early.', ['{"outcome":"partial","summary":"Stopped', ' early."}'], 'partial'),
+          ],
+        },
+      ],
+      undefined,
+      { emit: e => events.push(e), turnCap: 1 },
+    );
+    const end = await loop.run();
+    expect(end).toMatchObject({ status: 'capped', summary: 'Stopped early.' });
+    const streamed = events.find(e => e.type === 'message_update' && e.text === 'Stopped') as { id: string };
+    const answer = events.findLast(e => e.type === 'message_end' && e.entry.kind === 'assistant') as {
+      entry: { id: string };
+    };
+    expect(answer.entry.id).toBe(streamed.id);
+  });
+
+  it('leaves no half answer when the run is stopped while it is written', async () => {
+    const events: Event[] = [];
+    const controller = new AbortController();
+    const { loop } = await setup(
+      [{ toolCalls: [streamedDone('Never finished', ['{"outcome":"success","summary":"Never'])], delayMs: 5000 }],
+      undefined,
+      {
+        signal: controller.signal,
+        emit: e => {
+          events.push(e);
+          if (e.type === 'message_update' && e.text === 'Never') setTimeout(() => controller.abort(), 10);
+        },
+      },
+    );
+    const end = await loop.run();
+    expect(end.status).toBe('stopped');
+    expect(events.at(-1)?.type).toBe('agent_end');
+    expect(leftStreaming(events)).toBeNull();
+    expect(
+      events.some(e => e.type === 'message_end' && e.entry.kind === 'assistant' && e.entry.text.includes('Never')),
+    ).toBe(false);
+  });
+});

@@ -18,6 +18,7 @@ import { transcribeAudio } from '@src/llm/transcribe';
 import { newId, putBlob } from '@src/store/conversations';
 import { INITIAL, isActive, reduce } from './state';
 import { Transcript } from './Transcript';
+import { revealOnArrival } from './SmoothText';
 import { HistoryDrawer } from './History';
 import { Cards, containsCardNumber } from './Cards';
 import { NoticeCard } from './NoticeCard';
@@ -301,6 +302,9 @@ export function App() {
             setVideosFresh(true);
             setVideosTick(n => n + 1);
           }
+          // A reply or a helper's card that arrives whole while the panel is open reveals as if it streamed.
+          if (event.type === 'message_end' && (event.entry.kind === 'assistant' || event.entry.kind === 'helper'))
+            revealOnArrival(event.entry.id);
           dispatch(event);
         });
         created.subscribe();
