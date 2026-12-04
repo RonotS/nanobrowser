@@ -1,8 +1,9 @@
 // The transcript: the user's messages, answers as sanitised Markdown, notices. The replies of one run share one
-// activity block. Under a user's message, on hover: its time, Copy, Edit and Restart from here. Under an answer,
-// always: Copy and its time. Retry after an error. A new turn keeps the question in view; auto-scroll resumes only at
-// the bottom, with a jump-to-latest arrow otherwise.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+// activity block, and an answer being written sits in that block's column from its first word, where it stays. Under a
+// user's message, on hover: its time, Copy, Edit and Restart from here. Under an answer, always: Copy and its time.
+// Retry after an error. A new turn keeps the question in view; the view follows the answer as it reveals while the
+// reader is at the bottom, and stays put once they scroll up, with a jump-to-latest arrow.
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AttachmentRef, DisplayEntry, ToolRow } from '@src/ui/protocol';
 import { runRows } from '@src/ui/protocol';
@@ -11,7 +12,6 @@ import { t, useLanguage } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import en from '@src/ui/locales/en.json';
 import { SmoothMarkdown } from './SmoothText';
-import { Markdown } from './Markdown';
 import { Activity, phaseOf } from './Activity';
 import { messageTime, messageTimeFull } from './message-time';
 import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, PencilIcon, RestartIcon } from '@src/ui/icons';
@@ -87,7 +87,11 @@ export function Transcript({
   actions?: MessageActions;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
+  // Read by the size observer, which outlives renders.
+  const follow = useRef(true);
+  const lastTop = useRef(0);
   const lastUser = [...entries].reverse().find(e => e.kind === 'user')?.id;
 
   // A new question scrolls to the bottom, so it is in view while the answer streams.
@@ -96,18 +100,33 @@ export function Transcript({
     if (el) el.scrollTop = el.scrollHeight;
   }, [lastUser]);
 
-  useLayoutEffect(() => {
+  // Stay at the bottom while the transcript grows (an answer reveals a few characters a frame) or the view shrinks,
+  // unless the reader scrolled up.
+  useEffect(() => {
     const el = scroller.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
-  });
+    if (!el || !content.current) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(content.current);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const now = useMinute();
   const { items, floor } = group(entries);
   const lastItem = items.at(-1);
   const pending = streaming && !entries.some(e => e.id === streaming.id) ? streaming : null;
-  // The working run's block is the last one; before its first reply, its status line stands alone.
+  // The working run's block is the last one; before its first reply, its status line stands alone, in the same column
+  // (and under the key) its first reply will have, so nothing moves or starts again when that reply is written.
   const working = !!live || !!pending;
   const liveRun = working && lastItem?.kind === 'run' ? lastItem : undefined;
+  const blocks: Array<{ item: Item; index: number }> = items.map((item, index) => ({ item, index }));
+  if (working && !liveRun) {
+    const start = Math.max(floor, live?.startedAt ? Date.parse(live.startedAt) : 0) || Date.now();
+    blocks.push({ item: { kind: 'run', id: pending?.id ?? 'working', replies: [], start }, index: items.length });
+  }
+  const current = working ? (blocks.at(-1)?.item as RunItem | undefined) : undefined;
   // Every block after the last user message belongs to the working run, also one a saved file split off: none of them
   // shows its answer's line until the run stops.
   const settledBefore = working ? items.findLastIndex(i => i.kind === 'user') + 1 : items.length;
@@ -118,40 +137,31 @@ export function Transcript({
         className="h-full overflow-y-auto p-4"
         onScroll={e => {
           const el = e.currentTarget;
-          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+          // Scrolling up leaves the bottom at once; coming back down near the end picks it up again.
+          const up = el.scrollTop < lastTop.current;
+          lastTop.current = el.scrollTop;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < (up ? 2 : 40);
+          setAtBottom(follow.current);
         }}>
-        <ol className="flex flex-col gap-6" aria-label={t('panel.transcript')} data-role="transcript">
-          {items.map((item, i) => (
-            <li key={item.id}>
-              <ItemView
-                item={item}
-                now={now}
-                streaming={streaming}
-                live={item === liveRun ? { waiting: !!live?.waiting } : undefined}
-                settled={i < settledBefore}
-                actions={actions}
-                retry={item === lastItem && item.kind === 'notice' && item.tone === 'error'}
-              />
-            </li>
-          ))}
-          {working && !liveRun ? (
-            <li className="text-sm">
-              <Activity
-                rows={[]}
-                phase={live?.waiting ? 'waiting' : 'thinking'}
-                start={Math.max(floor, live?.startedAt ? Date.parse(live.startedAt) : 0) || Date.now()}
-              />
-            </li>
-          ) : null}
-          {pending?.text ? (
-            <li>
-              <div className="nb-answer">
-                <SmoothMarkdown id={pending.id} text={pending.text} streaming />
-              </div>
-            </li>
-          ) : null}
-        </ol>
-        {footer}
+        <div ref={content}>
+          <ol className="flex flex-col gap-6" aria-label={t('panel.transcript')} data-role="transcript">
+            {blocks.map(({ item, index }) => (
+              <li key={item.id}>
+                <ItemView
+                  item={item}
+                  now={now}
+                  streaming={item.kind === 'run' && (item === current || hasReply(item, streaming)) ? streaming : null}
+                  pending={item === current ? pending : null}
+                  live={item === current ? { waiting: !!live?.waiting } : undefined}
+                  settled={index < settledBefore}
+                  actions={actions}
+                  retry={item === lastItem && item.kind === 'notice' && item.tone === 'error'}
+                />
+              </li>
+            ))}
+          </ol>
+          {footer}
+        </div>
       </div>
       {!atBottom ? (
         <button
@@ -168,6 +178,11 @@ export function Transcript({
       ) : null}
     </div>
   );
+}
+
+/** Whether the streaming text is one of the run's replies. */
+function hasReply(item: RunItem, streaming: { id: string } | null): boolean {
+  return !!streaming && item.replies.some(r => r.id === streaming.id);
 }
 
 const action =
@@ -229,6 +244,7 @@ function ItemView({
   item,
   now,
   streaming,
+  pending,
   live,
   settled,
   actions,
@@ -237,6 +253,8 @@ function ItemView({
   item: Item;
   now: number;
   streaming: { id: string; text: string } | null;
+  /** The answer being written that has no entry yet, shown at the end of the working run. */
+  pending: { id: string; text: string } | null;
   live?: { waiting: boolean };
   /** The run this block belongs to has stopped. */
   settled: boolean;
@@ -276,7 +294,7 @@ function ItemView({
   if (item.kind === 'download') return <SavedFile name={item.name} downloadId={item.downloadId} bytes={item.bytes} />;
   if (item.kind === 'helper') return <HelperCard item={item} open={actions?.openChat} />;
   if (item.kind === 'media') return <GeneratedMedia item={item} />;
-  return <RunView item={item} now={now} streaming={streaming} live={live} settled={settled} />;
+  return <RunView item={item} now={now} streaming={streaming} pending={pending} live={live} settled={settled} />;
 }
 
 /**
@@ -373,7 +391,7 @@ function HelperCard({
       </div>
       {item.text ? (
         <div className="text-sm text-nb-fg">
-          <Markdown text={item.text} />
+          <SmoothMarkdown id={item.id} text={item.text} streaming={false} />
         </div>
       ) : null}
     </div>
@@ -498,12 +516,14 @@ function RunView({
   item,
   now,
   streaming,
+  pending,
   live,
   settled,
 }: {
   item: RunItem;
   now: number;
   streaming: { id: string; text: string } | null;
+  pending: { id: string; text: string } | null;
   live?: { waiting: boolean };
   settled: boolean;
 }) {
@@ -512,35 +532,37 @@ function RunView({
     replies.flatMap(r => r.tools),
     opened,
   );
-  const last = replies.at(-1)!;
+  const last = replies.at(-1);
   const answer = replies
     .map(r => r.text)
     .filter(Boolean)
     .join('\n\n');
+  // The replies, then the answer still being written: one list under one key each, so an answer keeps its place and its
+  // reveal when its entry is written.
+  const texts = replies.map(r =>
+    streaming?.id === r.id
+      ? { id: r.id, text: streaming.text, streaming: true }
+      : { id: r.id, text: r.text, streaming: false },
+  );
+  if (pending && !replies.some(r => r.id === pending.id)) texts.push({ ...pending, streaming: true });
   return (
     <div className="flex flex-col gap-2 text-sm" data-role="assistant">
       <Activity
         rows={rows}
         phase={live ? phaseOf(rows, live.waiting) : undefined}
         start={start}
-        end={Date.parse(last.at)}
+        end={last ? Date.parse(last.at) : undefined}
       />
-      {replies.map(r =>
-        streaming?.id === r.id ? (
-          streaming.text ? (
-            <div key={r.id} className="nb-answer">
-              <SmoothMarkdown id={r.id} text={streaming.text} streaming />
-            </div>
-          ) : null
-        ) : r.text ? (
-          // A reply that just finished streaming carries on from where the reveal was; any other shows at once.
+      {texts.map(r =>
+        r.text ? (
+          // A reply that just finished streaming carries on from where the reveal was; one loaded shows at once.
           <div key={r.id} className="nb-answer">
-            <SmoothMarkdown id={r.id} text={r.text} streaming={false} />
+            <SmoothMarkdown id={r.id} text={r.text} streaming={r.streaming} />
           </div>
         ) : null,
       )}
       {/* Model, tokens and cost stay in the conversation's record and are not shown for now. */}
-      {settled && streaming?.id !== last.id ? (
+      {settled && last && streaming?.id !== last.id ? (
         <div className="-ml-1 flex items-center gap-0.5">
           {answer ? <CopyButton text={answer} /> : null}
           <Time at={last.at} now={now} />

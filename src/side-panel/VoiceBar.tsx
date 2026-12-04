@@ -20,6 +20,7 @@ import { START_CHARS, isStopRequest, startingLines } from './live-transcript';
 import type { LiveInputItem } from './live-transcript';
 import { LiveCall } from './voice-agent';
 import { Waveform } from './Waveform';
+import { SmoothPlainText } from './SmoothText';
 import { callSoFar, voiceChat, withLine } from './voice-history';
 import type { VoiceRecord } from './voice-history';
 import { ChevronIcon, CloseIcon, MicIcon, MicOffIcon } from '@src/ui/icons';
@@ -183,6 +184,8 @@ export function VoiceBar({
     }
   };
   const [lines, setLines] = useState<VoiceLine[]>([]);
+  // Counts calls, so a line's words reveal under an id of their own in each (a call numbers its lines from the start).
+  const [callNumber, setCallNumber] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // The microphone muted while the call goes on (answers still play). Every call starts unmuted.
   const [muted, setMutedState] = useState(false);
@@ -317,6 +320,7 @@ export function VoiceBar({
   const start = async () => {
     setError(null);
     setLines([]);
+    setCallNumber(n => n + 1);
     setMutedState(false);
     if (!voiceAgent) {
       setError(t('voice.unavailable'));
@@ -573,13 +577,7 @@ export function VoiceBar({
 
       {live ? (
         lines.length ? (
-          <ul className="relative flex max-h-24 flex-col gap-1.5 overflow-y-auto text-xs leading-relaxed">
-            {lines.slice(-3).map((line, i) => (
-              <li key={i} className={line.who === 'you' ? 'text-nb-muted' : 'text-nb-fg'}>
-                <span className="font-semibold">{line.who === 'you' ? t('voice.you') : 'Bash AI'}</span> {line.text}
-              </li>
-            ))}
-          </ul>
+          <VoiceTranscript lines={lines} call={callNumber} />
         ) : null
       ) : (
         <div className="relative flex flex-col gap-2.5">
@@ -602,6 +600,42 @@ export function VoiceBar({
         </p>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * The call's last lines, the words revealing at an even pace as they are heard and spoken. The newest line stays in
+ * view while it grows, unless the person scrolled up to read an earlier one.
+ */
+function VoiceTranscript({ lines, call }: { lines: VoiceLine[]; call: number }) {
+  const list = useRef<HTMLUListElement>(null);
+  const follow = useRef(true);
+  const keys = lines.map((line, i) => line.id ?? `line-${i}`);
+  const shape = keys.join('\n');
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    for (const item of Array.from(el.children)) observer.observe(item);
+    return () => observer.disconnect();
+  }, [shape]);
+  return (
+    <ul
+      ref={list}
+      className="relative flex max-h-24 flex-col gap-1.5 overflow-y-auto text-xs leading-relaxed"
+      onScroll={e => {
+        const el = e.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+      }}>
+      {lines.map((line, i) => (
+        <li key={keys[i]} className={line.who === 'you' ? 'text-nb-muted' : 'text-nb-fg'}>
+          <span className="font-semibold">{line.who === 'you' ? t('voice.you') : 'Bash AI'}</span>{' '}
+          <SmoothPlainText id={`voice:${call}:${keys[i]}`} text={line.text} />
+        </li>
+      ))}
+    </ul>
   );
 }
 

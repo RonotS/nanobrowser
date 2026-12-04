@@ -118,6 +118,53 @@ describe('streamTurn', () => {
     expect(result.attempts).toBe(1);
   });
 
+  it('passes on the arguments of the asked-for tools as they stream, and only theirs', async () => {
+    const scripted = new ScriptedModel([
+      {
+        toolCalls: [
+          { name: 'click', input: { ref: 'e1' }, inputChunks: ['{"ref":', '"e1"}'] },
+          { name: 'done', input: { summary: 'Hi there' }, inputChunks: ['{"summ', 'ary":"Hi', ' there"}'] },
+        ],
+      },
+    ]);
+    const seen: Array<{ toolCallId: string; toolName: string; json: string }> = [];
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: { ...tools, done: { description: 'Done', parameters: { type: 'object' } } },
+      onToolInput: { tools: ['done'], update: input => seen.push(input) },
+    });
+    expect(seen).toEqual([
+      { toolCallId: 'call_2', toolName: 'done', json: '{"summ' },
+      { toolCallId: 'call_2', toolName: 'done', json: '{"summary":"Hi' },
+      { toolCallId: 'call_2', toolName: 'done', json: '{"summary":"Hi there"}' },
+    ]);
+    expect(result.toolCalls.map(c => c.toolName)).toEqual(['click', 'done']);
+  });
+
+  it('does not retry once a streamed argument was passed on, as with text', async () => {
+    const scripted = new ScriptedModel([
+      {
+        toolCalls: [{ name: 'done', input: { summary: 'Hi' }, inputChunks: ['{"summary":"Hi'] }],
+        streamError: apiError(500),
+      },
+      { text: 'never sent' },
+    ]);
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: { done: { description: 'Done', parameters: { type: 'object' } } },
+      onToolInput: { tools: ['done'], update: () => undefined },
+      sleep: noSleep,
+    });
+    expect(result.finish).toBe('error');
+    expect(result.toolCalls).toEqual([]);
+    expect(result.attempts).toBe(1);
+    expect(scripted.calls).toHaveLength(1);
+  });
+
   it('ends as aborted when the signal fires', async () => {
     const scripted = new ScriptedModel([{ text: 'slow', delayMs: 5000 }]);
     const controller = new AbortController();

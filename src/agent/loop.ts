@@ -2,7 +2,7 @@
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
-import { requestOutputLimit, streamTurn } from '@src/llm';
+import { partialStringField, requestOutputLimit, streamTurn } from '@src/llm';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
 import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
@@ -896,16 +896,19 @@ export class AgentLoop {
         if (signal.aborted && !outcomes.some(o => o.done)) return this.#end({ status: 'stopped' });
         const end = await this.finishTurn(reply, outcomes);
         if (end) {
-          // done's summary is the answer the user reads, written as the agent's message.
+          // done's summary is the answer the user reads, written as the agent's message, under the id it streamed
+          // under, so the panel carries on revealing it rather than starting again.
           if (end.summary) {
-            const entry = await this.writer.message({
-              role: 'assistant',
-              parts: [{ type: 'text', text: end.summary }],
-            });
+            const entry = await this.writer.message(
+              { role: 'assistant', parts: [{ type: 'text', text: end.summary }] },
+              this.#summaryId ? { id: this.#summaryId } : undefined,
+            );
             emit({ type: 'message_end', entry: assistantDisplay(entry) });
           }
           return this.#end(end);
         }
+        // A summary that streamed for a done the loop refused (or could not read) is not the answer: it goes.
+        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '' });
       }
     } finally {
       emit({ type: 'agent_end', runId: this.options.runId });
@@ -931,8 +934,40 @@ export class AgentLoop {
     const { emit, model, signal } = this.options;
     const { messages, tools } = request;
     const id = newId();
+    const began = Date.now();
     emit({ type: 'message_start', id });
     let text = '';
+    // done's summary, shown as the model writes it, under an id of its own that the answer then keeps.
+    this.#summaryId = '';
+    let summaryCall = '';
+    let summary = '';
+    const showSummary = (input: { toolCallId: string; json: string }) => {
+      if (summaryCall && input.toolCallId !== summaryCall) return;
+      const next = partialStringField(input.json, 'summary');
+      if (!next || next === summary) return;
+      if (!summaryCall) {
+        summaryCall = input.toolCallId;
+        // What the model wrote before the answer keeps its place above it.
+        if (text) {
+          emit({
+            type: 'message_end',
+            entry: {
+              kind: 'assistant',
+              id,
+              text,
+              at: new Date().toISOString(),
+              durationMs: Date.now() - began,
+              ...(this.options.startedAt ? { runStartedAt: this.options.startedAt } : {}),
+              tools: [],
+            },
+          });
+        }
+        this.#summaryId = newId();
+        emit({ type: 'message_start', id: this.#summaryId });
+      }
+      summary = next;
+      emit({ type: 'message_update', id: this.#summaryId, text: summary });
+    };
     const { reasoning, noneRetry } = turnEffort(model);
     const reply = await streamTurn({
       chat: model.chat,
@@ -945,8 +980,10 @@ export class AgentLoop {
       signal,
       onTextDelta: delta => {
         text += delta;
-        emit({ type: 'message_update', id, text });
+        // Text after the answer began is written with the reply when its stream ends.
+        if (!summaryCall) emit({ type: 'message_update', id, text });
       },
+      onToolInput: { tools: [DONE_TOOL.name], update: showSummary },
     });
     learnFrom(model, reply);
     if (reply.reasoningDropped) await this.#noteDropped();
@@ -991,6 +1028,9 @@ export class AgentLoop {
   }
 
   #replyId = '';
+
+  /** The id done's summary streamed under in the last model call; '' when none streamed. */
+  #summaryId = '';
 
   #noted = new Set<string>();
 

@@ -4,6 +4,7 @@ export * from './providers';
 export * from './errors';
 export * from './overflow';
 export * from './stream';
+export { partialStringField } from './partial-json';
 export * from './profiles';
 export {
   findRow,

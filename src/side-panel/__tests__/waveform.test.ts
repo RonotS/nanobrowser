@@ -42,4 +42,32 @@ describe('smooth streaming', () => {
     expect(nextShown(990, 1000, 1000)).toBe(1000);
     expect(nextShown(1000, 1000, 16)).toBe(1000);
   });
+
+  it('reveals a long answer that arrived whole in under two seconds, and lands exactly on its end', async () => {
+    const { nextShown } = await import('../SmoothText');
+    const frames = (total: number) => {
+      let shown = 0;
+      let n = 0;
+      // The frame loop stops when this is false.
+      while (shown < total) {
+        shown = nextShown(shown, total, 1000 / 60);
+        n++;
+      }
+      expect(shown).toBe(total);
+      return n;
+    };
+    expect(frames(2000) / 60).toBeLessThan(2);
+    expect(frames(20_000) / 60).toBeLessThan(2.5);
+    // A short line still reads as typed, not as a flash.
+    expect(frames(40) / 60).toBeGreaterThan(0.3);
+  });
+
+  it('never cuts an emoji in half', async () => {
+    const { revealCut } = await import('../SmoothText');
+    const text = 'Done 🎉 now';
+    const at = text.indexOf('🎉');
+    expect(revealCut(text, at + 1)).toBe('Done ');
+    expect(revealCut(text, at + 2)).toBe('Done 🎉');
+    expect(revealCut(text, 99)).toBe(text);
+  });
 });

@@ -89,7 +89,8 @@ export class Journal {
       return;
     }
     if (body.type === 'message_start') journal.streaming = { id: body.id, text: '' };
-    if (body.type === 'message_end' || body.type === 'agent_end') {
+    // A message that ends while another streams (the text before done's answer) leaves that one streaming.
+    if (body.type === 'agent_end' || (body.type === 'message_end' && body.entry.id === journal.streaming?.id)) {
       clearTimeout(journal.pendingUpdate);
       journal.pendingUpdate = undefined;
       journal.streaming = undefined;

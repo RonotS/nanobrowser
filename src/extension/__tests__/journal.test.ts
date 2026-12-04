@@ -36,6 +36,32 @@ describe('Journal', () => {
     expect(journal.since('c', 0)!.map(e => e.type)).toEqual(['message_start']);
   });
 
+  it('keeps streaming through the end of another message, and stops at its own end', () => {
+    vi.useFakeTimers();
+    const journal = new Journal();
+    const seen: PanelEvent[] = [];
+    journal.subscribe('c', e => seen.push(e));
+    journal.emit('c', { type: 'message_start', id: 'answer' });
+    journal.emit('c', { type: 'message_update', id: 'answer', text: 'The ans' });
+    // The reply before the answer ends while the answer streams.
+    journal.emit('c', {
+      type: 'message_end',
+      entry: { kind: 'assistant', id: 'reply', text: 'Looking.', at: '2026-12-03T10:00:00.000Z', tools: [] },
+    });
+    expect(journal.streaming('c')).toEqual({ id: 'answer', text: 'The ans' });
+    vi.advanceTimersByTime(60);
+    expect(seen.filter(e => e.type === 'message_update')).toMatchObject([{ id: 'answer', text: 'The ans' }]);
+    journal.emit('c', { type: 'message_update', id: 'answer', text: 'The answer' });
+    journal.emit('c', {
+      type: 'message_end',
+      entry: { kind: 'assistant', id: 'answer', text: 'The answer.', at: '2026-12-03T10:00:01.000Z', tools: [] },
+    });
+    expect(journal.streaming('c')).toBeUndefined();
+    vi.advanceTimersByTime(60);
+    // The pending update was dropped: the end carries the whole text.
+    expect(seen.filter(e => e.type === 'message_update')).toHaveLength(1);
+  });
+
   it('replays what a reconnecting panel missed, or asks for a snapshot when the window is gone', () => {
     const journal = new Journal();
     for (let i = 0; i < 305; i++) journal.emit('c', { type: 'turn_start', turn: i });
