@@ -11,7 +11,7 @@ const PERSIST_MS = 250;
 interface ConversationJournal {
   seq: number;
   events: PanelEvent[];
-  streaming?: { id: string; text: string };
+  streaming?: { id: string; text: string; answer?: true };
   pendingUpdate?: ReturnType<typeof setTimeout>;
   persistTimer?: ReturnType<typeof setTimeout>;
   loaded: Promise<void>;
@@ -63,7 +63,7 @@ export class Journal {
     return this.#journal(conversationId).seq;
   }
 
-  streaming(conversationId: string): { id: string; text: string } | undefined {
+  streaming(conversationId: string): { id: string; text: string; answer?: true } | undefined {
     return this.#journal(conversationId).streaming;
   }
 
@@ -79,16 +79,17 @@ export class Journal {
   emit(conversationId: string, body: PanelEventBody): void {
     const journal = this.#journal(conversationId);
     if (body.type === 'message_update') {
-      journal.streaming = { id: body.id, text: body.text };
+      journal.streaming = { id: body.id, text: body.text, ...(body.answer ? { answer: true as const } : {}) };
       // Coalesced: the latest text goes out at most every 50 ms.
       journal.pendingUpdate ??= setTimeout(() => {
         journal.pendingUpdate = undefined;
         const current = journal.streaming;
-        if (current) this.#send(conversationId, { type: 'message_update', id: current.id, text: current.text }, false);
+        if (current) this.#send(conversationId, { type: 'message_update', ...current }, false);
       }, COALESCE_MS);
       return;
     }
-    if (body.type === 'message_start') journal.streaming = { id: body.id, text: '' };
+    if (body.type === 'message_start')
+      journal.streaming = { id: body.id, text: '', ...(body.answer ? { answer: true as const } : {}) };
     // A message that ends while another streams (the text before done's answer) leaves that one streaming.
     if (body.type === 'agent_end' || (body.type === 'message_end' && body.entry.id === journal.streaming?.id)) {
       clearTimeout(journal.pendingUpdate);

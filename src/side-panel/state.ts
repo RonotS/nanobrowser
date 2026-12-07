@@ -18,7 +18,8 @@ export interface PanelState {
   /** The conversation's live model and effort; null when it has none and the panel makes one. */
   live: LivePair | null;
   entries: DisplayEntry[];
-  streaming: { id: string; text: string } | null;
+  /** The reply streaming now; `answer` when it is the run's answer (the voice starts saying it early). */
+  streaming: { id: string; text: string; answer?: true } | null;
   status: RunStatus;
   reason?: string;
   /** When the latest run began: the live elapsed time of the activity block. */
@@ -99,9 +100,12 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         error: null,
       };
     case 'message_start':
-      return { ...state, streaming: { id: event.id, text: '' } };
+      return { ...state, streaming: { id: event.id, text: '', ...(event.answer ? { answer: true } : {}) } };
     case 'message_update':
-      return { ...state, streaming: { id: event.id, text: event.text } };
+      return {
+        ...state,
+        streaming: { id: event.id, text: event.text, ...(event.answer ? { answer: true } : {}) },
+      };
     case 'message_end':
       return {
         ...state,

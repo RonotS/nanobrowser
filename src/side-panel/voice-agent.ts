@@ -3,7 +3,7 @@
 //
 // GPT-Live only talks and listens. When the person asks for something it hands the request to the panel ("client
 // delegation", session.delegation.created); the panel gives the person's words to Bash AI's main agent, and when the
-// main agent answers, gives the answer back to be said (session.commentary.append). GPT-Live says "Let me check" and
+// main agent answers, gives the answer back to be said word for word (`sayEvent`). GPT-Live says "Let me check" and
 // the like by itself meanwhile, and stops talking when it is talked over, on its own.
 //
 // The connection is WebRTC (the only way a browser connects to GPT-Live): the panel makes an offer, Command Center
@@ -14,8 +14,32 @@ import { meter, openMicrophone } from '@src/ui/realtime-audio';
 import type { MicError } from '@src/ui/realtime-audio';
 import { spokenAnswer, TranscriptBuffer } from './live-transcript';
 import type { LiveInputItem, TranscriptPiece } from './live-transcript';
+import { TalkMeter } from './voice-progress';
 
 export type VoiceState = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'closed';
+
+/**
+ * OpenAI's documented request for exact wording (developers.openai.com/api/docs/guides/live-prompting, read
+ * 2026-12-06). Given as commentary (session.commentary.append, which GPT-Live is "trained to paraphrase"), a long answer
+ * came out cut to about half in all 3 live runs; asked this way it was said word for word in all 12 checks. One voice
+ * on the call (Aaron 2026-12-06), so no second text-to-speech voice reads anything.
+ */
+export const EXACT_READ = 'Read the following exactly, without an introduction or explanation: ';
+
+/**
+ * The event that has GPT-Live say `text` as written, for a hand-over (`delegationId`) or for the call (null). It cuts
+ * off what GPT-Live is saying, so the panel gives one piece at a time (voice-call-flow.ts). Null for no words.
+ */
+export function sayEvent(delegationId: string | null, text: string): Record<string, unknown> | null {
+  const content = spokenAnswer(text);
+  return content
+    ? {
+        type: 'session.instructions.append',
+        delegation_id: delegationId,
+        content: `${EXACT_READ}<say>${content}</say>`,
+      }
+    : null;
+}
 
 export interface VoiceLine {
   who: 'you' | 'ai';
@@ -46,8 +70,11 @@ export interface LiveCallbacks {
   onStarted(): void;
   /** A line of the call as it grows (the same id), the person's or the voice's. */
   onLine(line: VoiceLine): void;
-  /** The person paused after saying this: for "stop" and for answers to the main agent's questions. */
-  onUtterance(text: string): void;
+  /**
+   * The person paused after saying this: for "stop", status questions, read-backs and answers to the main agent's
+   * questions. `endMs` is where it ends in the call's transcript, to drop it once the panel has dealt with it.
+   */
+  onUtterance(text: string, endMs: number): void;
   onDelegation(delegation: Delegation): void;
   onError(message: string): void;
   onClosed(reason: string): void;
@@ -78,12 +105,14 @@ const HANDOVER_WAIT_MS = 700;
  */
 export class LiveEvents {
   readonly heard = new TranscriptBuffer();
-  #you = { n: 0, text: '', timer: null as unknown };
+  #you = { n: 0, text: '', timer: null as unknown, end: 0 };
   #ai = { n: 0, text: '', timer: null as unknown };
   /** The person's last finished sentence, for a hand-over whose words have not come in yet. */
   #lastSaid = '';
   /** When the voice last said a word. */
   lastSpokeAt = 0;
+  /** When the person last said a word. */
+  lastHeardAt = 0;
 
   constructor(
     private readonly on: LiveCallbacks,
@@ -121,8 +150,10 @@ export class LiveEvents {
     };
     if (!piece.delta) return;
     this.heard.add(piece);
+    this.lastHeardAt = this.timers.now();
     const you = this.#you;
     you.text = `${you.text}${piece.delta}`.replace(/\s+/g, ' ');
+    you.end = Math.max(you.end, piece.end_ms);
     this.on.onLine({ who: 'you', text: you.text.trim(), id: `you-${you.n}` });
     this.timers.clear(you.timer);
     you.timer = this.timers.set(() => {
@@ -131,7 +162,7 @@ export class LiveEvents {
       you.text = '';
       if (!said) return;
       this.#lastSaid = said;
-      this.on.onUtterance(said);
+      this.on.onUtterance(said, you.end);
     }, UTTERANCE_PAUSE_MS);
   }
 
@@ -180,7 +211,7 @@ export interface LiveCallOptions {
   }>;
   onState(state: VoiceState): void;
   onLine(line: VoiceLine): void;
-  onUtterance(text: string): void;
+  onUtterance(text: string, endMs: number): void;
   onDelegation(delegation: Delegation): void;
   onError(message: string): void;
 }
@@ -210,6 +241,11 @@ export class LiveCall {
   #context: AudioContext | null = null;
   #input: (() => number) | null = null;
   #output: (() => number) | null = null;
+  /** Stretches of the person talking, from the microphone's level: words or not. */
+  #talk = new TalkMeter();
+  /** When GPT-Live's sound was last loud enough to hear (its transcript can end before its sound does). */
+  #heardOutputAt = 0;
+  #sampleTimer: ReturnType<typeof setInterval> | null = null;
   #events: LiveEvents;
   #closed = false;
   #muted = false;
@@ -222,7 +258,7 @@ export class LiveCall {
     this.#events = new LiveEvents({
       onStarted: () => this.#started?.(),
       onLine: line => options.onLine(line),
-      onUtterance: text => options.onUtterance(text),
+      onUtterance: (text, endMs) => options.onUtterance(text, endMs),
       onDelegation: delegation => options.onDelegation(delegation),
       onError: message => options.onError(message),
       onClosed: () => this.stop(),
@@ -300,12 +336,38 @@ export class LiveCall {
     }
     this.options.onState('listening');
     this.#stateTimer = setInterval(() => this.#tick(), 300);
+    this.#sampleTimer = setInterval(() => this.#sample(), 100);
     return null;
   }
 
   /** Whether the main agent is working, so the state reads "thinking" while nobody talks. */
   setBusy(busy: boolean): void {
     this.#busy = busy;
+  }
+
+  /**
+   * When the voice and the person last said a word (0: not yet), for the panel's progress lines and read-backs, and
+   * the person's last stretch of talking the microphone picked up, words or not.
+   */
+  activity(): { spokeAt: number; heardAt: number; talk: { from: number; to: number; voiced: number } | null } {
+    return {
+      spokeAt: Math.max(this.#events.lastSpokeAt, this.#heardOutputAt),
+      heardAt: this.#events.lastHeardAt,
+      talk: this.#talk.last(),
+    };
+  }
+
+  /** Every 100 ms: the microphone for talking, and whether GPT-Live's sound can be heard. */
+  #sample(): void {
+    if (this.#closed) return;
+    const now = Date.now();
+    if (!this.#muted) this.#talk.sample(this.#input?.() ?? 0, now);
+    if ((this.#output?.() ?? 0) > 0.03) this.#heardOutputAt = now;
+  }
+
+  /** Words up to `endMs` the panel dealt with itself: they are not handed over with the next request. */
+  dropHeard(endMs: number): void {
+    this.#events.heard.dropUntil(endMs);
   }
 
   #tick(): void {
@@ -325,10 +387,10 @@ export class LiveCall {
     this.#channel.send(JSON.stringify({ event_id: `panel_${this.#sent}`, ...event }));
   }
 
-  /** Gives the voice the main agent's answer (or question) for a request, to say now. */
-  say(delegationId: string, text: string): void {
-    const content = spokenAnswer(text);
-    if (content) this.#send({ type: 'session.commentary.append', delegation_id: delegationId, content });
+  /** Has the voice say this now, as written: an answer, a question, or the panel's own line (`sayEvent`). */
+  say(delegationId: string | null, text: string): void {
+    const event = sayEvent(delegationId, text);
+    if (event) this.#send(event);
   }
 
   /** Tells the voice something it should know but not say (the work started, or was stopped). */
@@ -359,6 +421,7 @@ export class LiveCall {
     this.#send({ type: 'session.close' });
     this.#events.close();
     if (this.#stateTimer) clearInterval(this.#stateTimer);
+    if (this.#sampleTimer) clearInterval(this.#sampleTimer);
     const pc = this.#pc;
     // A moment for the close to reach OpenAI, so the session ends there now rather than when it times out.
     setTimeout(() => pc?.close(), 500);

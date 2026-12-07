@@ -46,6 +46,15 @@ export class TranscriptBuffer {
     this.#cut = Math.max(this.#cut, ...taken.map(p => p.end_ms));
     return joinPieces(taken);
   }
+
+  /**
+   * Marks what was said up to `endMs` as dealt with, so it is not handed over with the next request: a stop, a status
+   * question or a read-back the panel answered itself. Before (Dec 3), "what's the update on the first one", which
+   * GPT-Live never handed over, went to the main agent a minute later glued to the next request.
+   */
+  dropUntil(endMs: number): void {
+    this.#cut = Math.max(this.#cut, endMs);
+  }
 }
 
 /**
@@ -68,14 +77,32 @@ export function isStopRequest(text: string): boolean {
  */
 export const SPOKEN_LIMIT = 1_400;
 
-/** The main agent's answer as it is given to the voice to say: links out, and short enough to be taken. */
-export function spokenAnswer(answer: string, limit = SPOKEN_LIMIT): string {
-  const plain = answer
+/**
+ * An answer as plain words to say, on one line: links named instead of read, no markdown marks, table rules and code
+ * fences dropped, and each line (a list item, a heading, a table row) its own sentence, so it is read as one and a
+ * read-back can be cut between them.
+ */
+export function plainSpoken(answer: string): string {
+  return answer
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)]+\)/g, '$1')
     .replace(/<?(?:https?:\/\/|www\.)[^\s>)\]]+>?/g, '(link in the side panel)')
-    .replace(/[*_`#>|]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .split('\n')
+    .filter(line => !/^\s*\|?\s*:?-{2,}/.test(line) && !/^\s*```/.test(line))
+    .map(line =>
+      line
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+        .replace(/[*_`#>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+    .map(line => (/[.!?:;,…)"']$/.test(line) ? line : `${line}.`))
+    .join(' ');
+}
+
+/** The main agent's answer as it is given to the voice to say: links out, and short enough to be taken. */
+export function spokenAnswer(answer: string, limit = SPOKEN_LIMIT): string {
+  const plain = plainSpoken(answer);
   if (plain.length <= limit) return plain;
   const head = plain.slice(0, limit);
   const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('? '), head.lastIndexOf('! '));

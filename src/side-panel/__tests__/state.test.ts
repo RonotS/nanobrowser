@@ -51,3 +51,18 @@ describe('the streaming answer', () => {
     expect(stopped.entries).toEqual([]);
   });
 });
+
+describe("the run's answer", () => {
+  it('is marked while it streams, so the voice can start on it; a note between steps is not', () => {
+    const note = fold([
+      { type: 'message_start', id: 'n' },
+      { type: 'message_update', id: 'n', text: 'Checking the dialer.' },
+    ]);
+    expect(note.streaming).toEqual({ id: 'n', text: 'Checking the dialer.' });
+    const answer = fold([
+      { type: 'message_start', id: 'a', answer: true },
+      { type: 'message_update', id: 'a', text: 'Northgate had 12', answer: true },
+    ]);
+    expect(answer.streaming).toEqual({ id: 'a', text: 'Northgate had 12', answer: true });
+  });
+});

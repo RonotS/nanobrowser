@@ -62,6 +62,26 @@ describe('Journal', () => {
     expect(seen.filter(e => e.type === 'message_update')).toHaveLength(1);
   });
 
+  // The voice starts saying the run's answer while it is written (2026-12-06): the panel must know which text it is.
+  it("keeps the answer's mark on its streaming text, in the update it sends and for a reconnecting panel", () => {
+    vi.useFakeTimers();
+    const journal = new Journal();
+    const seen: PanelEvent[] = [];
+    journal.subscribe('c', e => seen.push(e));
+    journal.emit('c', { type: 'message_start', id: 'note' });
+    journal.emit('c', { type: 'message_update', id: 'note', text: 'Looking.' });
+    expect(journal.streaming('c')).toEqual({ id: 'note', text: 'Looking.' });
+    journal.emit('c', { type: 'message_start', id: 'sum', answer: true });
+    journal.emit('c', { type: 'message_update', id: 'sum', text: 'Northgate had 12', answer: true });
+    expect(journal.streaming('c')).toEqual({ id: 'sum', text: 'Northgate had 12', answer: true });
+    vi.advanceTimersByTime(60);
+    expect(seen.filter(e => e.type === 'message_update').at(-1)).toMatchObject({
+      id: 'sum',
+      text: 'Northgate had 12',
+      answer: true,
+    });
+  });
+
   it('replays what a reconnecting panel missed, or asks for a snapshot when the window is gone', () => {
     const journal = new Journal();
     for (let i = 0; i < 305; i++) journal.emit('c', { type: 'turn_start', turn: i });

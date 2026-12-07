@@ -221,10 +221,10 @@ export type AgentEvent =
   | { type: 'agent_end'; runId: string }
   | { type: 'turn_start'; turn: number }
   | { type: 'turn_end'; turn: number }
-  /** A model reply begins streaming. */
-  | { type: 'message_start'; id: string }
+  /** A model reply begins streaming. `answer`: it is the run's answer (done's summary), not a note between steps. */
+  | { type: 'message_start'; id: string; answer?: true }
   /** The text so far of the streaming reply (deltas coalesced to about 50 ms). */
-  | { type: 'message_update'; id: string; text: string }
+  | { type: 'message_update'; id: string; text: string; answer?: true }
   /** An entry was written: the panel adds or replaces it by id. */
   | { type: 'message_end'; entry: DisplayEntry }
   | { type: 'tool_execution_start'; messageId: string; row: ToolRow }
@@ -254,7 +254,7 @@ export type PanelEventBody =
       queue: QueuedMessage[];
       prompts: OpenPrompt[];
       /** The reply streaming now, if any. */
-      streaming?: { id: string; text: string };
+      streaming?: { id: string; text: string; answer?: true };
       /** The live pair from `storage.session`; absent when there is none and the panel makes one. */
       live?: LivePair;
       /** Its helpers that have not ended. */
