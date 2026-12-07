@@ -89,7 +89,8 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
   const branch = await activeBranch(conversationId);
   const messages = toModelMessages(branch, { vision: model.profile.vision });
   const id = newId();
-  emit({ type: 'message_start', id });
+  // A plain chat's reply is its answer, as done's summary is in the agent loop.
+  emit({ type: 'message_start', id, answer: true });
   let text = '';
   const result = await streamTurn({
     chat: model.chat,
@@ -99,7 +100,7 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
     signal,
     onTextDelta: delta => {
       text += delta;
-      emit({ type: 'message_update', id, text });
+      emit({ type: 'message_update', id, text, answer: true });
     },
   });
   learnFrom(model, result);

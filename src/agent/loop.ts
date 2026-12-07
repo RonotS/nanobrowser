@@ -908,7 +908,7 @@ export class AgentLoop {
           return this.#end(end);
         }
         // A summary that streamed for a done the loop refused (or could not read) is not the answer: it goes.
-        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '' });
+        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '', answer: true });
       }
     } finally {
       emit({ type: 'agent_end', runId: this.options.runId });
@@ -963,10 +963,10 @@ export class AgentLoop {
           });
         }
         this.#summaryId = newId();
-        emit({ type: 'message_start', id: this.#summaryId });
+        emit({ type: 'message_start', id: this.#summaryId, answer: true });
       }
       summary = next;
-      emit({ type: 'message_update', id: this.#summaryId, text: summary });
+      emit({ type: 'message_update', id: this.#summaryId, text: summary, answer: true });
     };
     const { reasoning, noneRetry } = turnEffort(model);
     const reply = await streamTurn({

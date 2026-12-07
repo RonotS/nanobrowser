@@ -15,9 +15,8 @@
 // takes the same session and events. A run costs about 15 seconds of a GPT-Live session (about $0.05 a minute).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { spokenAnswer } from '../live-transcript';
 import type { LiveInputItem } from '../live-transcript';
-import { LiveEvents } from '../voice-agent';
+import { LiveEvents, sayEvent } from '../voice-agent';
 import type { LiveServerEvent } from '../voice-agent';
 import { voiceInstructions, WORKING_NOTE } from '../VoiceBar';
 import { grade, HANDOFF_CASES } from './voice-handoff';
@@ -93,11 +92,9 @@ async function replyTo(test: HandoffCase): Promise<HandoffReply & { ms?: number 
         void sleep(1_500).then(() => {
           spokeFrom = out.length;
           answeredAt = Date.now();
-          send({
-            type: 'session.commentary.append',
-            delegation_id: delegation.id,
-            content: spokenAnswer(test.answer!),
-          });
+          // As the panel does: the answer to be said as written.
+          const event = sayEvent(delegation.id, test.answer!);
+          if (event) send(event);
         });
       }
     },

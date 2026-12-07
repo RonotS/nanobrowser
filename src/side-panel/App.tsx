@@ -44,6 +44,7 @@ import {
   VoiceIcon,
 } from '@src/ui/icons';
 import { helperSpeech, VoiceBar } from './VoiceBar';
+import { runProgress } from './voice-progress';
 import { roleLabel } from './role-label';
 import {
   commandCenterFetch,
@@ -735,6 +736,8 @@ export function App() {
           topic={voiceTopic}
           helperNews={newestHelper ? { id: newestHelper.id, text: helperSpeech(newestHelper) } : null}
           helpersWorking={state.helpers.length}
+          answerStream={state.streaming?.answer ? state.streaming : null}
+          progress={isActive(state.status) ? runProgress(state.entries) : null}
         />
       ) : null}
       {/* The side views' strip on the right; the chat keeps its place (and its state) while another view shows. */}
