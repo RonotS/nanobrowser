@@ -387,7 +387,12 @@ describe("Bash AI's own tools and the brief", () => {
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       urls.push(String(url));
       if (String(url).endsWith('/api/ai-browser/tools/call')) {
-        expect(JSON.parse(String(init.body))).toEqual({ name: 'read_sop', arguments: { id: 'doc1' } });
+        // `panel`: this panel shows how_to_video's videos itself.
+        expect(JSON.parse(String(init.body))).toEqual({
+          name: 'read_sop',
+          arguments: { id: 'doc1' },
+          panel: { howTo: true },
+        });
         return Response.json({ text: 'Step 1…', isError: false });
       }
       return Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'clients' }] } });
@@ -396,6 +401,33 @@ describe("Bash AI's own tools and the brief", () => {
     expect(await callCommandCenterTool('read_sop', { id: 'doc1' })).toEqual({ text: 'Step 1…', isError: false });
     expect(await callCommandCenterTool('list_clients', {})).toEqual({ text: 'clients', isError: false });
     expect(urls).toEqual([`${BASE}/api/ai-browser/tools/call`, `${BASE}/api/mcp`]);
+  });
+
+  it("renews a How To video's links, keeping only Command Center's own, and throws its words when it refuses", async () => {
+    stubChrome({ 'kai.commandCenter': connection({ expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) });
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(String(url));
+      if (String(url).endsWith('/tutorials/churn-risk')) {
+        return Response.json({
+          video: {
+            id: 'churn-risk',
+            title: 'How the Churn Risk Detector works',
+            play: `${BASE}/api/ai-browser/tutorials/churn-risk/video?exp=1&sig=x`,
+            poster: 'https://elsewhere.example/p.jpg',
+            page: { name: 'Churn Risk Detector', url: `${BASE}/clients?tab=churn-risk` },
+          },
+        });
+      }
+      return Response.json({ error: "Your role can't open the page this video is about." }, { status: 403 });
+    });
+    const { renewHowToLinks } = await import('../command-center');
+    expect(await renewHowToLinks('churn-risk')).toEqual({
+      play: `${BASE}/api/ai-browser/tutorials/churn-risk/video?exp=1&sig=x`,
+      poster: null,
+    });
+    expect(urls[0]).toBe(`${BASE}/api/ai-browser/tutorials/churn-risk`);
+    await expect(renewHowToLinks('cashflow-overview')).rejects.toThrow(/can't open the page/);
   });
 
   it("keeps Command Center's read-only mark on its own tools, so remember asks first", async () => {

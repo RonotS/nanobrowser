@@ -135,7 +135,11 @@ export type EntryBody =
       appOwned?: { kind: 'notice' | 'header' };
       meta?: MessageMeta;
     }
-  | { type: 'ui'; kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media' | 'helper'; data: unknown }
+  | {
+      type: 'ui';
+      kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media' | 'helper' | 'how-to';
+      data: unknown;
+    }
   | { type: 'intent'; toolCallId: string; tool: string; args: unknown }
   | { type: 'context_edit'; targetId: string; replacement: string | null }
   | {

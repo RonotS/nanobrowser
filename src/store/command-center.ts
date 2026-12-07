@@ -9,6 +9,7 @@
 import { syncCommandCenterProviders } from './command-center-providers';
 import type { CommandCenterProvider } from './command-center-providers';
 import { createStorage } from './storage';
+import { howToCards } from './how-to';
 
 export { CC_PROVIDER_IDS, isCommandCenterProvider } from './command-center-providers';
 
@@ -584,7 +585,9 @@ export async function callCommandCenterTool(
       ccFetch(`${connection.url}/api/ai-browser/tools/call`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, arguments: args ?? {} }),
+        // `panel`: this panel plays how_to_video's videos itself (src/store/how-to.ts), so Command Center tells the
+        // model so instead of giving a file link. An older Command Center ignores it.
+        body: JSON.stringify({ name, arguments: args ?? {}, panel: { howTo: true } }),
         signal,
       }),
     );
@@ -607,6 +610,28 @@ export async function callCommandCenterTool(
   if (body.error) return { text: `error: ${body.error.message ?? 'Command Center refused the call.'}`, isError: true };
   const text = (body.result?.content ?? []).map(c => (c.type === 'text' ? (c.text ?? '') : `[${c.type}]`)).join('\n');
   return { text, isError: !!body.result?.isError };
+}
+
+/**
+ * New signed links for a How To video card whose links ran out (src/store/how-to.ts): Command Center answers them only
+ * when this person's role still opens a page that plays the video. Throws Command Center's own words when it refuses.
+ */
+export async function renewHowToLinks(
+  videoId: string,
+  signal?: AbortSignal,
+): Promise<{ play: string | null; poster: string | null }> {
+  const connection = await freshConnection();
+  const response = await withCommandCenterToken(token =>
+    ccFetch(`${connection.url}/api/ai-browser/tutorials/${encodeURIComponent(videoId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    }),
+  );
+  const body = (await response.json().catch(() => null)) as { video?: unknown; error?: string } | null;
+  const card = response.ok ? howToCards({ videos: [body?.video] }, connection.url)[0] : undefined;
+  if (!card)
+    throw new CommandCenterError(body?.error ?? `Command Center answered ${response.status}.`, response.status);
+  return { play: card.play, poster: card.poster };
 }
 
 /** One line to start a GPT-Live call with (see src/side-panel/live-transcript.ts). */

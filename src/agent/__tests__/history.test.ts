@@ -50,6 +50,18 @@ describe('the history Command Center keeps', () => {
         at: AT,
       },
       { kind: 'download', id: 'd1', name: 'leads.csv', downloadId: 3, bytes: 10, at: AT },
+      {
+        kind: 'how-to',
+        id: 'h1',
+        videoId: 'churn-risk',
+        title: 'How the Churn Risk Detector works',
+        length: '2 min 34 s',
+        aspect: '16 / 9',
+        page: { name: 'Churn Risk Detector', url: 'https://cc.example/clients?tab=churn-risk' },
+        play: 'https://cc.example/api/ai-browser/tutorials/churn-risk/video?exp=1&sig=secret',
+        poster: null,
+        at: AT,
+      },
       { kind: 'notice', id: 'n1', text: 'Stopped', tone: 'info', at: AT },
     ];
     expect(historyTranscript(entries)).toEqual([
@@ -67,6 +79,8 @@ describe('the history Command Center keeps', () => {
       },
       { kind: 'media', text: 'an ad', at: AT, name: 'image-1.png', model: 'gpt-image-2.6-flare' },
       { kind: 'file', text: '', at: AT, name: 'leads.csv' },
+      // A shown How To video is a note, without its signed link.
+      { kind: 'notice', text: 'How To video shown: How the Churn Risk Detector works (Churn Risk Detector)', at: AT },
       { kind: 'notice', text: 'Stopped', at: AT, tone: 'info' },
     ]);
   });

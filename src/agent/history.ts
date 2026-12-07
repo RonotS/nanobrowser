@@ -94,6 +94,10 @@ export function historyTranscript(entries: DisplayEntry[]): HistoryItem[] {
       case 'download':
         out.push({ kind: 'file', text: '', at: e.at, name: e.name });
         break;
+      // Command Center keeps no card kind of its own for it: a note of the app's, like a helper's result.
+      case 'how-to':
+        out.push({ kind: 'notice', text: `How To video shown: ${e.title} (${e.page.name})`, at: e.at });
+        break;
       // A helper's result reads as a note of the app's in Command Center's history: the main agent did not write it.
       case 'helper':
         out.push({
