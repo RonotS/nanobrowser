@@ -16,9 +16,11 @@ import {
   FIND_PAGE,
   firstSentence,
   GO_TO,
+  HOW_TO_VIDEO,
   pageOfResult,
   strayAddress,
 } from '@src/agent/command-center';
+import { howToCards } from '@src/store/how-to';
 import {
   allCommandCenterTools,
   callCommandCenterTool,
@@ -1292,12 +1294,29 @@ export class RunManager {
           console.warn(`[command-center] brief not refreshed after ${name}`, error),
         );
       }
+      // A page's How To video goes into the chat as a card the user plays there.
+      if (name === HOW_TO_VIDEO && tool.via === 'bash-ai')
+        await this.#showHowTo(conversationId, result.data, connection.url);
       // A long answer comes a page at a time; each page says how to read on.
       const from = typeof (input as { from?: unknown }).from === 'number' ? (input as { from: number }).from : 0;
       const page = pageOfResult(result.text, from, call.toolName);
       return { text: `${label}\n${wrap(page, { site: 'Command Center' })}`, isError: false };
     } catch (error) {
       return { text: `error: ${String((error as Error)?.message ?? error)}`, isError: true };
+    }
+  }
+
+  /**
+   * how_to_video's videos as `how-to` cards in the chat (src/store/how-to.ts): only Command Center's own links are kept,
+   * so the panel loads nothing else.
+   */
+  async #showHowTo(conversationId: string, data: unknown, commandCenterUrl: string): Promise<void> {
+    for (const card of howToCards(data, commandCenterUrl)) {
+      const entry = await appendEntry(conversationId, { type: 'ui', kind: 'how-to', data: card });
+      this.emit(conversationId, {
+        type: 'message_end',
+        entry: { kind: 'how-to', id: entry.id, ...card, at: entry.at },
+      });
     }
   }
 

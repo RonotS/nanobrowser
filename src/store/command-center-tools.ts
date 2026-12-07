@@ -11,6 +11,8 @@ export interface DescribedTool {
 
 /** Command Center's tool that finds a page on its map; `go_to` asks it. */
 export const FIND_PAGE = 'find_page';
+/** Command Center's tool for a page's How To video, which the panel shows as a card to play (src/store/how-to.ts). */
+export const HOW_TO_VIDEO = 'how_to_video';
 
 /** The first sentence of a description, at most `max` characters. */
 export function firstSentence(text: string, max = 180): string {

@@ -14,9 +14,11 @@ import en from '@src/ui/locales/en.json';
 import { SmoothMarkdown } from './SmoothText';
 import { Activity, phaseOf } from './Activity';
 import { messageTime, messageTimeFull } from './message-time';
-import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, PencilIcon, RestartIcon } from '@src/ui/icons';
+import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, PencilIcon, PlayIcon, RestartIcon } from '@src/ui/icons';
 import { useGrantedPermissions } from '@src/ui/optional-permissions';
 import { getBlob } from '@src/store/conversations';
+import { renewHowToLinks } from '@src/store/command-center';
+import { linksStale } from '@src/store/how-to';
 
 export interface MessageActions {
   /** False while a run works: Edit, Restart and Retry wait for it. */
@@ -294,6 +296,7 @@ function ItemView({
   if (item.kind === 'download') return <SavedFile name={item.name} downloadId={item.downloadId} bytes={item.bytes} />;
   if (item.kind === 'helper') return <HelperCard item={item} open={actions?.openChat} />;
   if (item.kind === 'media') return <GeneratedMedia item={item} />;
+  if (item.kind === 'how-to') return <HowToCard item={item} />;
   return <RunView item={item} now={now} streaming={streaming} pending={pending} live={live} settled={settled} />;
 }
 
@@ -354,6 +357,89 @@ function GeneratedMedia({ item }: { item: Extract<DisplayEntry, { kind: 'media' 
           </a>
         ) : null}
       </figcaption>
+    </figure>
+  );
+}
+
+/**
+ * A Command Center page's How To video (exported for its tests): its still with a play mark, which pressing turns into
+ * the player, the title and length, and Open page. Its links are Command Center's signed ones; when they ran out (an
+ * older chat) or the player is refused, it asks Command Center for new ones once, and says so when that fails too.
+ */
+export function HowToCard({ item }: { item: Extract<DisplayEntry, { kind: 'how-to' }> }) {
+  const [links, setLinks] = useState({ play: item.play, poster: item.poster });
+  const [playing, setPlaying] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const renewed = useRef(false);
+  const renew = async () => {
+    if (renewed.current) return null;
+    renewed.current = true;
+    try {
+      const fresh = await renewHowToLinks(item.videoId);
+      setLinks(fresh);
+      if (!fresh.play) setFailed(true);
+      return fresh;
+    } catch {
+      setFailed(true);
+      return null;
+    }
+  };
+  // An older chat's links have run out: renew them before the still loads.
+  useEffect(() => {
+    if (linksStale({ play: item.play })) void renew();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.videoId]);
+  const start = async () => {
+    if (!links.play || linksStale(links)) {
+      const fresh = await renew();
+      if (!fresh?.play) return;
+    }
+    setPlaying(true);
+  };
+  return (
+    <figure
+      className="flex flex-col gap-1.5 rounded-xl border border-nb-border bg-nb-bg p-2 text-xs shadow-sm"
+      data-how-to={item.videoId}>
+      {playing && links.play ? (
+        // eslint-disable-next-line jsx-a11y/media-has-caption
+        <video
+          src={links.play}
+          poster={links.poster ?? undefined}
+          controls
+          autoPlay
+          playsInline
+          className="w-full rounded-lg bg-black"
+          style={{ aspectRatio: item.aspect }}
+          onError={() => {
+            setPlaying(false);
+            void renew().then(fresh => fresh?.play && setPlaying(true));
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => void start()}
+          aria-label={t('howTo.play', { title: item.title })}
+          className="group relative w-full overflow-hidden rounded-lg bg-black focus:outline-none focus-visible:ring-1 focus-visible:ring-nb-accent"
+          style={{ aspectRatio: item.aspect }}>
+          {links.poster ? <img src={links.poster} alt="" className="size-full object-cover" /> : null}
+          <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white transition-colors group-hover:bg-black/45">
+            <PlayIcon size={28} />
+          </span>
+        </button>
+      )}
+      <figcaption className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-medium text-nb-fg" title={item.title}>
+          {item.title}
+        </span>
+        <span className="text-nb-muted">{item.length}</span>
+        {item.page.url ? (
+          <button type="button" className={action} onClick={() => void chrome.tabs.create({ url: item.page.url })}>
+            {t('howTo.openPage')}
+          </button>
+        ) : null}
+      </figcaption>
+      {failed ? <p className="text-amber-700 dark:text-amber-300">{t('howTo.unavailable')}</p> : null}
     </figure>
   );
 }

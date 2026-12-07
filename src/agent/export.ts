@@ -58,6 +58,8 @@ export function conversationMarkdown(conversation: Conversation, branch: Entry[]
       lines.push(`> Saved the file ${e.name}`, '');
     } else if (e.kind === 'media') {
       lines.push(`> Generated ${e.name} with ${e.model}: ${e.prompt}`, '');
+    } else if (e.kind === 'how-to') {
+      lines.push(`> How To video: ${e.title} (${e.length}), ${e.page.name}`, '');
     } else if (e.kind === 'helper') {
       lines.push(
         `> Helper "${e.title}" ${helperState(e.status)}${e.text ? `: ${e.text.replace(/\n/g, '\n> ')}` : '.'}`,

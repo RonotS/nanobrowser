@@ -160,6 +160,23 @@ export type DisplayEntry =
       at: string;
     }
   /**
+   * A Command Center page's How To video (Command Center's how_to_video), shown in the chat to play there. `play` and
+   * `poster` are Command Center's signed links, good for five to six hours; a card opened later asks for new ones.
+   */
+  | {
+      kind: 'how-to';
+      id: string;
+      videoId: string;
+      title: string;
+      length: string;
+      /** The video's shape, as CSS aspect-ratio ("16 / 9"). */
+      aspect: string;
+      page: { name: string; url: string };
+      play: string | null;
+      poster: string | null;
+      at: string;
+    }
+  /**
    * A helper ended, or stopped to wait for the user (src/agent/helpers.ts): its job, how it ended, and its answer, in
    * the main chat. Open shows the helper's own chat.
    */

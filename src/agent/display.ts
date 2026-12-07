@@ -107,6 +107,9 @@ export function toDisplay(branch: Entry[]): DisplayEntry[] {
         prompt: string;
       };
       out.push({ kind: 'media', id: e.id, ...data, at: e.at });
+    } else if (e.type === 'ui' && e.kind === 'how-to') {
+      const data = e.data as Omit<Extract<DisplayEntry, { kind: 'how-to' }>, 'kind' | 'id' | 'at'>;
+      out.push({ kind: 'how-to', id: e.id, ...data, at: e.at });
     } else if (e.type === 'ui' && e.kind === 'helper') {
       const data = e.data as { helperId: string; title: string; status: RunStatus; text: string; tabId?: number };
       out.push({

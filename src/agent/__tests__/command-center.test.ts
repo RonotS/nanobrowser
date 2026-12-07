@@ -11,6 +11,8 @@ import {
   companySection,
   firstSentence,
   GO_TO,
+  HOW_TO_VIDEO,
+  HOW_TO_WORK,
   isKnownRoute,
   pageOfResult,
   signature,
@@ -245,6 +247,20 @@ describe("the map of the company's apps", () => {
     expect(prompt).toMatch(/explain_number/);
     // Without the map, none of it is promised.
     expect(commandCenterPrompt(TOOLS)).not.toMatch(/go_to|explain_number/);
+  });
+
+  it("says to show a page's How To video when asked how to get to or use a page, only when the tool is there", () => {
+    const howTo: CommandCenterToolInfo = {
+      name: HOW_TO_VIDEO,
+      description: "The How To video for a Command Center page, by the page's name or what the person wants to do.",
+      inputSchema: { type: 'object', properties: { page: { type: 'string' } }, required: ['page'] },
+      readOnly: true,
+    };
+    const prompt = commandCenterPrompt([...TOOLS, FIND_PAGE_TOOL, howTo]);
+    expect(prompt).toContain(HOW_TO_WORK);
+    expect(HOW_TO_WORK).toMatch(/how to get to or how to use a Command Center page/);
+    expect(HOW_TO_WORK).toMatch(/instead of pasting a link/);
+    expect(commandCenterPrompt([...TOOLS, FIND_PAGE_TOOL])).not.toContain(HOW_TO_VIDEO);
   });
 
   it("matches an address to the app's routes, a bracket standing for any one part", () => {
