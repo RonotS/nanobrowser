@@ -31,6 +31,11 @@
 //   POST /__llm/reset             clears the queue and the recorded requests
 //   GET  /download?name=<file>    a small text file sent as an attachment (GET or POST), for the download report
 //   GET  /__llm/api/ps            Ollama's list of loaded models: the fake model with a 12,288-token context
+//   /__cc/api/ai-browser/comments…   a stand-in for Command Center's page comments (the `page-comments` check): the
+//                                 same paths and answers as kinetic-command-center's /api/ai-browser/comments, kept in
+//                                 memory, for the person whose token is "fixture-token"
+//   GET  /__cc/page-review/<id>   the page a share link opens
+//   POST /__cc/reset              forgets every comment and link;  GET /__cc/state  what it holds
 //   POST /__posthog/i/v0/e/       a fake PostHog capture endpoint for analytics: records each event; answers 503 while
 //                                 failures are queued
 //   GET  /__posthog/events        the events it received, oldest first
@@ -135,6 +140,7 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     }
     if (path.startsWith('/__llm/')) return handleLlm(req, res, path);
+    if (path.startsWith('/__cc/')) return handleCommandCenter(req, res, url);
     if (path === '/__posthog/i/v0/e/' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}');
       if (posthog.fail > 0) {
@@ -376,6 +382,217 @@ async function handleLlm(req, res, path) {
   );
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+// A stand-in for Command Center's page comments, with its paths and answers (kinetic-command-center
+// src/lib/page-comments.ts and src/app/api/ai-browser/comments/**). One person is signed in; the other is a teammate
+// to send to. Made-up people.
+const ME = { id: 'm-self', name: 'Casey Check' };
+const TEAM = [ME, { id: 'm-dev', name: 'Devon Builder' }];
+const cc = { comments: [], shares: [], made: 0 };
+
+function ccPageKey(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  const route = /^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, '').replace(/\/+$/, '') : '';
+  return `${u.host.toLowerCase()}${path}${route}`;
+}
+
+function ccView(c) {
+  const a = c.anchor ?? {};
+  const label = a.name || a.text;
+  const kind = a.role && a.role !== 'generic' ? a.role : a.tag || 'element';
+  return {
+    ...c,
+    on: `${kind}${label ? ` "${label}"` : ''}${a.heading ? ` under "${a.heading}"` : ''}`,
+    mine: c.author.id === ME.id,
+    forMe: c.assignee?.id === ME.id,
+    replies: c.replies.map(r => ({ ...r, mine: r.author.id === ME.id })),
+    canEdit: c.author.id === ME.id,
+    canRemove: c.author.id === ME.id,
+  };
+}
+
+function ccShare(share) {
+  const state = share.revokedAt ? 'off' : Date.parse(share.expiresAt) < Date.now() ? 'expired' : 'open';
+  return {
+    id: share.id,
+    title: share.title,
+    path: `/page-review/${share.id}`,
+    state,
+    comments: share.ids.length,
+    pictures: state === 'open' ? share.pictures.length : 0,
+    views: share.views,
+    createdAt: share.createdAt,
+    expiresAt: share.expiresAt,
+    by: ME.name,
+  };
+}
+
+function readBytes(req) {
+  return new Promise((resolveBody, reject) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => resolveBody(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function handleCommandCenter(req, res, url) {
+  const path = url.pathname.slice('/__cc'.length);
+  const method = req.method;
+  if (path === '/reset' && method === 'POST') {
+    cc.comments.length = 0;
+    cc.shares.length = 0;
+    return send(res, 200, { ok: true });
+  }
+  if (path === '/state') return send(res, 200, cc);
+  if (path.startsWith('/page-review/')) {
+    const share = cc.shares.find(s => s.id === path.split('/')[2]);
+    if (!share) return send(res, 404, "<h1>This link doesn't open anything.</h1>");
+    if (share.revokedAt) return send(res, 200, '<h1>This link was switched off.</h1>');
+    share.views++;
+    const rows = cc.comments.filter(c => share.ids.includes(c.id));
+    return send(
+      res,
+      200,
+      `<!doctype html><title>${escapeHtml(share.title)}</title><h1>${escapeHtml(share.title)}</h1>` +
+        `<p>${share.pictures.length} pictures</p><ol>${rows
+          .map(c => `<li>#${c.number} ${escapeHtml(c.body)}</li>`)
+          .join('')}</ol>`,
+    );
+  }
+  const base = '/api/ai-browser/comments';
+  if (!path.startsWith(base)) return send(res, 404, { error: 'unknown endpoint' });
+  if (req.headers.authorization !== 'Bearer fixture-token') return send(res, 401, { error: 'Sign in again.' });
+  const rest = path.slice(base.length).split('/').filter(Boolean);
+  const data = (value, status = 200) => send(res, status, { data: value });
+  const json = async () => JSON.parse((await readBody(req)) || '{}');
+  const find = id => cc.comments.find(c => c.id === id);
+  const now = () => new Date().toISOString();
+
+  if (rest.length === 0 && method === 'GET') {
+    const page = url.searchParams.get('page');
+    if (page) {
+      const key = ccPageKey(page);
+      return data({ comments: cc.comments.filter(c => c.pageKey === key).map(ccView), seesAll: false });
+    }
+    const status = url.searchParams.get('status');
+    const mine = cc.comments.filter(c => c.author.id === ME.id || c.assignee?.id === ME.id);
+    return data({ comments: mine.filter(c => !status || c.status === status).map(ccView), seesAll: false });
+  }
+  if (rest.length === 0 && method === 'POST') {
+    const input = await json();
+    const pageKey = ccPageKey(input.pageUrl);
+    if (!pageKey || !String(input.body ?? '').trim()) return send(res, 400, { error: 'Write the comment first.' });
+    const comment = {
+      id: `c${++cc.made}`,
+      pageKey,
+      pageUrl: input.pageUrl,
+      pageTitle: input.pageTitle ?? '',
+      number: Math.max(0, ...cc.comments.filter(c => c.pageKey === pageKey).map(c => c.number)) + 1,
+      anchor: input.anchor ?? null,
+      excerpt: input.excerpt ?? '',
+      body: String(input.body).trim(),
+      status: 'open',
+      author: ME,
+      assignee: null,
+      sentBy: null,
+      sentAt: null,
+      doneBy: null,
+      doneAt: null,
+      createdAt: now(),
+      updatedAt: now(),
+      replies: [],
+    };
+    cc.comments.push(comment);
+    return data({ comment: ccView(comment) }, 201);
+  }
+  if (rest[0] === 'pages') {
+    const open = new Map();
+    for (const c of cc.comments) if (c.status === 'open') open.set(c.pageKey, (open.get(c.pageKey) ?? 0) + 1);
+    return data({ pages: [...open].map(([key, n]) => ({ key, open: n })) });
+  }
+  if (rest[0] === 'people') return data({ people: TEAM.map(m => ({ ...m, me: m.id === ME.id })) });
+  if (rest[0] === 'send' && method === 'POST') {
+    const input = await json();
+    const to = TEAM.find(m => m.id === input.to);
+    if (!to) return send(res, 400, { error: 'Pick a teammate.' });
+    const rows = cc.comments.filter(c => (input.ids ?? []).includes(c.id));
+    for (const c of rows) Object.assign(c, { assignee: to, sentBy: ME.name, sentAt: now(), updatedAt: now() });
+    return data({ comments: rows.map(ccView), to: to.name, discord: { posted: true, channel: '1-1-devon-b' } });
+  }
+  if (rest[0] === 'shares') {
+    if (rest.length === 1 && method === 'GET') return data({ shares: cc.shares.map(ccShare) });
+    if (rest.length === 1 && method === 'POST') {
+      const input = await json();
+      const share = {
+        id: `s${++cc.made}`,
+        title: String(input.title ?? '').trim() || 'Page comments',
+        ids: (input.ids ?? []).filter(id => find(id)),
+        pictures: [],
+        views: 0,
+        createdAt: now(),
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        revokedAt: null,
+      };
+      if (!share.ids.length) return send(res, 400, { error: 'Pick the comments to share.' });
+      cc.shares.unshift(share);
+      return data({ share: ccShare(share) }, 201);
+    }
+    const share = cc.shares.find(s => s.id === rest[1]);
+    if (!share) return send(res, 404, { error: 'That link is gone.' });
+    if (rest[2] === 'images' && method === 'POST') {
+      const bytes = await readBytes(req);
+      // A JPEG starts FF D8 FF.
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return send(res, 400, { error: 'That is not a picture.' });
+      share.pictures.push({
+        page: url.searchParams.get('page'),
+        numbers: (url.searchParams.get('numbers') ?? '').split(',').filter(Boolean).map(Number),
+        width: Number(url.searchParams.get('w')),
+        height: Number(url.searchParams.get('h')),
+        bytes: bytes.length,
+      });
+      return data({ pictures: share.pictures.length }, 201);
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      share.revokedAt = now();
+      share.pictures = [];
+      return data({ share: ccShare(share) });
+    }
+  }
+  const comment = find(rest[0]);
+  if (!comment) return send(res, 404, { error: 'That comment is gone.' });
+  if (rest[1] === 'replies' && method === 'POST') {
+    const input = await json();
+    comment.replies.push({ id: `r${++cc.made}`, author: ME, body: String(input.body ?? '').trim(), createdAt: now() });
+    comment.updatedAt = now();
+    return data({ comment: ccView(comment) }, 201);
+  }
+  if (rest.length === 1 && method === 'PATCH') {
+    const input = await json();
+    if (input.status === 'open' || input.status === 'done') {
+      comment.status = input.status;
+      comment.doneBy = input.status === 'done' ? ME.name : null;
+      comment.doneAt = input.status === 'done' ? now() : null;
+    }
+    if (typeof input.body === 'string') comment.body = input.body.trim();
+    if (input.anchor) comment.anchor = input.anchor;
+    if (typeof input.excerpt === 'string') comment.excerpt = input.excerpt;
+    comment.updatedAt = now();
+    return data({ comment: ccView(comment) });
+  }
+  if (rest.length === 1 && method === 'DELETE') {
+    cc.comments.splice(cc.comments.indexOf(comment), 1);
+    return data({ removed: true });
+  }
+  return send(res, 404, { error: 'unknown endpoint' });
 }
 
 function escapeHtml(s) {

@@ -65,6 +65,7 @@ import { TEACH_MODEL } from '@src/llm/teach';
 import { TeachVideo } from './TeachVideo';
 import { PanelRail } from './PanelRail';
 import { MeetingView } from './MeetingView';
+import { CommentsView } from './CommentsView';
 import { meetingStorage } from '@src/store/meeting-bot';
 import { notesStorage } from '@src/store/meeting-notes';
 import type { RailView } from './PanelRail';
@@ -539,7 +540,7 @@ export function App() {
     };
   }, [railKey]);
   useEffect(() => {
-    if (view !== 'chat' && view !== 'meeting' && !railViews.includes(view)) setView('chat');
+    if (view !== 'chat' && view !== 'meeting' && view !== 'comments' && !railViews.includes(view)) setView('chat');
   }, [railViews, view]);
   // A card that needs the person (an approval, a question) brings the chat back, so a task never waits out of sight.
   useEffect(() => {
@@ -745,6 +746,10 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           {view === 'meeting' ? (
             <MeetingView onAsk={askFromSide} />
+          ) : view === 'comments' ? (
+            client ? (
+              <CommentsView tabId={client.tabId} onAsk={askFromSide} />
+            ) : null
           ) : view !== 'chat' ? (
             <SideView
               key={`${view}:${railKey}:${view === 'videos' ? videosTick : ''}`}

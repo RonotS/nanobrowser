@@ -280,6 +280,22 @@ export const ChatIcon = (p: IconProps) => (
   </Svg>
 );
 
+/** Page comments: a marker dropped on a place. */
+export const MarkerIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z" />
+    <circle cx="12" cy="10" r="2.2" />
+  </Svg>
+);
+
+/** A link (a share link). */
+export const LinkIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" />
+    <path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
+  </Svg>
+);
+
 /** My tasks: checks beside lines. */
 export const TasksIcon = (p: IconProps) => (
   <Svg {...p}>

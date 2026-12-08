@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Weekly report</title>
+    <style>
+      body {
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        margin: 0;
+        padding: 24px;
+        max-width: 900px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      td,
+      th {
+        border: 1px solid #ccc;
+        padding: 8px;
+        text-align: left;
+      }
+      .card {
+        border: 1px solid #ccc;
+        border-radius: 8px;
+        padding: 12px;
+        margin: 12px 0;
+      }
+      .scroller {
+        height: 140px;
+        overflow: auto;
+        border: 1px solid #bbb;
+        padding: 0 0 0 24px;
+      }
+      .scroller li {
+        height: 44px;
+      }
+      .spacer {
+        height: 1400px;
+        background: linear-gradient(#f3f6ff, #fff);
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- The page comments check (src/background/checks/page-comments.ts) pins comments on this page, then changes it
+         the way real pages change: re-sorted rows, redrawn nodes, a number that moved on, a label renamed, an
+         element taken away, a view of the same app under a hash route. Made-up names and numbers. -->
+    <main id="report">
+      <h1>Weekly report</h1>
+      <p id="intro">Numbers for the week. <a class="guide" href="/c-text.html">Read the guide</a></p>
+
+      <div class="card">
+        <h2>Billing</h2>
+        <p>Plan: Team</p>
+        <button type="button" class="save">Save changes</button>
+        <button type="button" class="edit">Edit</button>
+      </div>
+      <div class="card">
+        <h2>Profile</h2>
+        <p>Name shown on reports</p>
+        <label>Display name <input name="display" placeholder="Display name" /></label>
+        <button type="button" class="edit">Edit</button>
+      </div>
+
+      <h2>Leads</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>Leads</th>
+            <th>Cost</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p>
+        <button type="button" id="resort">Sort by leads</button>
+        <button type="button" id="redraw">Redraw the table</button>
+        <button type="button" id="rename">Rename Save</button>
+        <button type="button" id="drop">Remove the guide link</button>
+        <button type="button" id="route">Open details</button>
+      </p>
+
+      <h2>Activity</h2>
+      <ul class="scroller" id="activity"></ul>
+
+      <div class="spacer"></div>
+      <h2>Notes</h2>
+      <p id="footnote">The last paragraph of the page.</p>
+    </main>
+
+    <main id="details" hidden>
+      <h1>Details</h1>
+      <p>One lead, opened from the report.</p>
+      <button type="button" class="approve">Approve</button>
+      <p><a href="#">Back to the report</a></p>
+    </main>
+
+    <script>
+      // What the page itself heard: a click taken by the comment picker never gets here.
+      window.heard = [];
+      document.addEventListener('click', event => {
+        const el = event.target.closest('button, a');
+        if (el) window.heard.push(el.textContent.trim());
+      });
+
+      let rows = [
+        ['North ads', 42, '$310'],
+        ['Partner mail', 17, '$95'],
+        ['Web search', 63, '$480'],
+        ['Events', 8, '$240'],
+      ];
+      const tbody = document.getElementById('rows');
+      const draw = () => {
+        tbody.innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('');
+      };
+      draw();
+      document.getElementById('activity').innerHTML = Array.from(
+        { length: 14 },
+        (_, i) => `<li>Entry ${i + 1}</li>`,
+      ).join('');
+
+      // Re-sorted: the same row nodes in another order.
+      document.getElementById('resort').addEventListener('click', () => {
+        [...tbody.children]
+          .sort((a, b) => Number(b.children[1].textContent) - Number(a.children[1].textContent))
+          .forEach(row => tbody.append(row));
+      });
+      // Redrawn: new nodes, and the first source's number moved on.
+      document.getElementById('redraw').addEventListener('click', () => {
+        rows = rows.map(r => (r[0] === 'North ads' ? [r[0], 45, r[2]] : r));
+        draw();
+      });
+      document.getElementById('rename').addEventListener('click', () => {
+        document.querySelector('.save').textContent = 'Save';
+      });
+      document.getElementById('drop').addEventListener('click', () => document.querySelector('.guide')?.remove());
+      document.getElementById('route').addEventListener('click', () => (location.hash = '#/details'));
+
+      // Two views of one app: the report, and the details under a hash route.
+      const show = () => {
+        const details = location.hash.startsWith('#/details');
+        document.getElementById('report').hidden = details;
+        document.getElementById('details').hidden = !details;
+        document.title = details ? 'Lead details' : 'Weekly report';
+      };
+      addEventListener('hashchange', show);
+      show();
+    </script>
+  </body>
+</html>
