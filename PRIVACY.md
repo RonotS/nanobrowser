@@ -21,6 +21,18 @@ Bash AI signs in with your Command Center account and sends everything through C
 - **Ad videos.** When you ask Bash AI for an ad video, a short request goes to Command Center: the client, the ClickUp task id or the ad's script, the caption style, the voice and the sizes. Command Center saves it and passes it to the company's render machine, which makes the video; nothing is rendered in your browser. The Videos view then reads the job's progress and the finished files' links from Command Center. Before asking for one, Bash AI reads the client's approved scripts, ad rules, the caption styles and the approved voices from Command Center (which reads the client's Creative Production briefs and rule fields in ClickUp); nothing of it is stored in the extension beyond the conversation.
 - **The company brief.** Bash AI reads a brief written for you from Command Center (systems, your role and ClickUp list, SOPs, the team's rules and memories) and puts it in the model's instructions.
 
+## Page comments
+
+When you press **Add comment** in the Comments view and click something on a page, Bash AI saves in Command Center:
+
+- **The comment**: your words, your name, the page's address and title, and when it was made.
+- **Where it is pinned**: a description of the element you clicked (its kind, its label, its place in the page, the nearest heading and the text of the row or card around it) and a short piece of its own text, so the pin can find it again. Long numbers such as card numbers are replaced with "[hidden]", and what is typed into a field is never kept. No picture of the page is saved with a comment.
+
+Every signed-in teammate who opens that page sees its pins. To know where to draw pins, Bash AI reads from Command Center a short list of the pages that have an open comment. It asks Command Center about a page only when you are on one of those pages or press Add comment there, so the addresses of the other pages you visit are not sent.
+
+- **Send to a teammate.** The comments you pick show in that teammate's checklist, and Command Center tells them in a 1-on-1 Discord message.
+- **Share link.** When you make a link for someone outside the company, your browser takes pictures of the pages with the picked pins on them, shows them to you first, and sends them to Command Center with the comments. Anyone with the link can see those pictures and comments, without signing in, for 30 days or until you turn the link off. These are the only pictures page comments keep, so check them for anything that should not leave the company before you create the link.
+
 ## The meeting notetaker
 
 When you press **Take notes only** in a Google Meet call (the Meeting view), Bash AI:
@@ -54,4 +66,4 @@ How Anthropic, OpenAI and xAI handle what they receive is governed by the compan
 
 Ask Aaron (GitHub: RonotS).
 
-Last updated: November 25, 2026
+Last updated: December 8, 2026

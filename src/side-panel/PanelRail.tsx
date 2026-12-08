@@ -9,6 +9,7 @@ import {
   CalendarIcon,
   ChatIcon,
   ListsIcon,
+  MarkerIcon,
   PhoneIcon,
   ShieldIcon,
   TasksIcon,
@@ -16,8 +17,11 @@ import {
   FilmIcon,
 } from '@src/ui/icons';
 
-/** 'meeting' is the panel's own view (Bash AI in a Google Meet), not one of Command Center's side views. */
-export type RailView = 'chat' | PanelView | 'meeting';
+/**
+ * 'meeting' (Bash AI in a Google Meet) and 'comments' (page comments and their checklist) are the panel's own views,
+ * not Command Center's side views: they are on the rail for everyone.
+ */
+export type RailView = 'chat' | PanelView | 'meeting' | 'comments';
 
 const ICONS: Record<RailView, ReactNode> = {
   chat: <ChatIcon size={17} />,
@@ -28,6 +32,7 @@ const ICONS: Record<RailView, ReactNode> = {
   churn: <TrendDownIcon size={17} />,
   videos: <FilmIcon size={17} />,
   meeting: <PhoneIcon size={17} />,
+  comments: <MarkerIcon size={17} />,
 };
 
 export function PanelRail({
@@ -55,7 +60,7 @@ export function PanelRail({
     <nav
       aria-label={t('rail.label')}
       className="flex w-10 shrink-0 flex-col items-center gap-1 border-l border-nb-border/60 py-2">
-      {(['chat', ...views, 'meeting'] as RailView[]).map(view => {
+      {(['chat', ...views, 'meeting', 'comments'] as RailView[]).map(view => {
         const label =
           view === 'meeting' && notes
             ? t(notes === 'recording' ? 'rail.meetingRecording' : 'rail.meetingNotes')

@@ -13,6 +13,7 @@ import './panel-tabs';
 import './panel-run';
 import './panel-helpers';
 import './page-border';
+import './page-comments';
 import './restart-restore';
 import './panel-runs';
 import './injection-entry';

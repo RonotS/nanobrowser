@@ -118,6 +118,7 @@ import type { AttachmentRef, DisplayEntry, HelperItem, PanelCommand, PanelEventB
 import { createAgentSession, layerPort } from './agent-session';
 import { TabScope } from './bindings';
 import { PageBorder, injectBorder, listenForBorder } from './border';
+import { PageComments, listenForComments } from './comments';
 import { PageCursor, injectCursor, listenForCursor } from './cursor';
 import { addPromptRoute, controllerReady, watchPointer } from './layer';
 import { Permissions } from './permissions';
@@ -179,6 +180,8 @@ export class RunManager {
   /** The glow on the pages a working run acts on. */
   readonly border: PageBorder;
   readonly cursor: PageCursor;
+  /** Page comments: the pins on pages, out of the agent's way while a run works in a tab (./comments). */
+  readonly comments: PageComments;
   /** Messages typed while the agent works: one queue per conversation, in the worker. */
   #queues = new Map<string, QueuedMessage[]>();
   /** App notes for a working run, taken at its next turn (a helper's result for the main agent). */
@@ -222,6 +225,11 @@ export class RunManager {
     // The layer's mouse input reaches the page after the cursor got there (./cursor, watchPointerInput).
     watchPointer((tabId, input) => this.cursor.input(tabId, input));
     void this.cursor.start().catch(() => undefined);
+    this.comments = new PageComments({
+      conversationOf: tabId => this.scope.conversationOf(tabId),
+      tabsOf: conversationId => this.scope.tabsOf(conversationId),
+    });
+    listenForComments(this.comments);
     this.broker = new PromptBroker({
       emit: (conversationId, body) => this.emit(conversationId, body),
       waiting: (conversationId, open) => void this.#waiting(conversationId, open.length > 0),
@@ -249,6 +257,7 @@ export class RunManager {
   async #scopeChanged(conversationId: string, added: number[], removed: number[]): Promise<void> {
     void this.border.tabsChanged(added, removed).catch(() => undefined);
     void this.cursor.tabsChanged(removed).catch(() => undefined);
+    void this.comments.tabsChanged(added, removed).catch(() => undefined);
     const session = this.#sessions.get(conversationId);
     if (session) {
       for (const tabId of added) if (!session.hasTab(tabId)) await session.share(tabId).catch(() => undefined);
@@ -1855,6 +1864,7 @@ export class RunManager {
     await this.scope.status(record.conversationId, status, conversation?.title ?? '');
     void this.border.status(record.conversationId, status).catch(() => undefined);
     void this.cursor.status(record.conversationId, status).catch(() => undefined);
+    void this.comments.status(record.conversationId, status).catch(() => undefined);
   }
 
   /** Continue and Resume: a new run on the same context, opened by a note. */

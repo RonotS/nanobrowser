@@ -32,6 +32,13 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
         button?.click();
         return sendResponse({ ok: !!button });
       }
+      case 'press': {
+        // Anything with that label, pressed: a checkbox or another control that is not a button.
+        // With `all`, every control with that label (two pages each have a comment 1).
+        const controls = [...document.querySelectorAll<HTMLElement>(`[aria-label="${message.label}"]`)];
+        (message.all ? controls : controls.slice(0, 1)).forEach(control => control.click());
+        return sendResponse({ ok: controls.length > 0, pressed: message.all ? controls.length : 1 });
+      }
       case 'fill': {
         const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${message.label}"]`);
         if (!field) return sendResponse({ ok: false });
