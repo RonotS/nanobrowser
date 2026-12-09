@@ -34,6 +34,7 @@
 //   /__cc/api/ai-browser/comments…   a stand-in for Command Center's page comments (the `page-comments` check): the
 //                                 same paths and answers as kinetic-command-center's /api/ai-browser/comments, kept in
 //                                 memory, for the person whose token is "fixture-token"
+//   POST|GET /__cc/api/ai-browser/comments/<id>/picture   a comment's own picture (a JPEG)
 //   GET  /__cc/page-review/<id>   the page a share link opens
 //   POST /__cc/reset              forgets every comment and link;  GET /__cc/state  what it holds
 //   POST /__posthog/i/v0/e/       a fake PostHog capture endpoint for analytics: records each event; answers 503 while
@@ -390,6 +391,8 @@ async function handleLlm(req, res, path) {
 const ME = { id: 'm-self', name: 'Casey Check' };
 const TEAM = [ME, { id: 'm-dev', name: 'Devon Builder' }];
 const cc = { comments: [], shares: [], made: 0 };
+/** Each comment's own picture, by the comment's id (kept out of `cc`, which /__cc/state answers whole). */
+const ccPictures = new Map();
 
 function ccPageKey(raw) {
   let u;
@@ -401,7 +404,18 @@ function ccPageKey(raw) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   const path = u.pathname.replace(/\/+$/, '') || '/';
   const route = /^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, '').replace(/\/+$/, '') : '';
-  return `${u.host.toLowerCase()}${path}${route}`;
+  // Meta's Ads Manager has one path for every ad account: the account in the query is part of the page.
+  let whose = '';
+  if (/(^|\.)facebook\.com$/.test(u.hostname.toLowerCase())) {
+    for (const key of ['act', 'business_id']) {
+      const value = u.searchParams.get(key);
+      if (value && /^[\w.-]{1,80}$/.test(value)) {
+        whose = `?${key}=${value}`;
+        break;
+      }
+    }
+  }
+  return `${u.host.toLowerCase()}${path}${whose}${route}`;
 }
 
 function ccView(c) {
@@ -410,7 +424,10 @@ function ccView(c) {
   const kind = a.role && a.role !== 'generic' ? a.role : a.tag || 'element';
   return {
     ...c,
-    on: `${kind}${label ? ` "${label}"` : ''}${a.heading ? ` under "${a.heading}"` : ''}`,
+    on: `${a.shape ? 'an area of ' : ''}${kind}${label ? ` "${label}"` : ''}${a.heading ? ` under "${a.heading}"` : ''}`,
+    picture: c.picture
+      ? { path: `/api/ai-browser/comments/${c.id}/picture`, width: c.picture.width, height: c.picture.height }
+      : null,
     mine: c.author.id === ME.id,
     forMe: c.assignee?.id === ME.id,
     replies: c.replies.map(r => ({ ...r, mine: r.author.id === ME.id })),
@@ -450,6 +467,7 @@ async function handleCommandCenter(req, res, url) {
   if (path === '/reset' && method === 'POST') {
     cc.comments.length = 0;
     cc.shares.length = 0;
+    ccPictures.clear();
     return send(res, 200, { ok: true });
   }
   if (path === '/state') return send(res, 200, cc);
@@ -510,6 +528,7 @@ async function handleCommandCenter(req, res, url) {
       createdAt: now(),
       updatedAt: now(),
       replies: [],
+      picture: null,
     };
     cc.comments.push(comment);
     return data({ comment: ccView(comment) }, 201);
@@ -569,6 +588,23 @@ async function handleCommandCenter(req, res, url) {
   }
   const comment = find(rest[0]);
   if (!comment) return send(res, 404, { error: 'That comment is gone.' });
+  // A comment's own picture: the part of the page it is on, taken when it was made.
+  if (rest[1] === 'picture' && method === 'POST') {
+    const bytes = await readBytes(req);
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return send(res, 400, { error: 'That is not a picture.' });
+    ccPictures.set(comment.id, bytes);
+    comment.picture = {
+      width: Number(url.searchParams.get('w')) || null,
+      height: Number(url.searchParams.get('h')) || null,
+      bytes: bytes.length,
+    };
+    return data({ comment: ccView(comment) }, 201);
+  }
+  if (rest[1] === 'picture' && method === 'GET') {
+    const bytes = ccPictures.get(comment.id);
+    if (!bytes) return send(res, 404, { error: 'This comment has no picture.' });
+    return send(res, 200, bytes, { 'content-type': 'image/jpeg' });
+  }
   if (rest[1] === 'replies' && method === 'POST') {
     const input = await json();
     comment.replies.push({ id: `r${++cc.made}`, author: ME, body: String(input.body ?? '').trim(), createdAt: now() });
@@ -590,6 +626,7 @@ async function handleCommandCenter(req, res, url) {
   }
   if (rest.length === 1 && method === 'DELETE') {
     cc.comments.splice(cc.comments.indexOf(comment), 1);
+    ccPictures.delete(comment.id);
     return data({ removed: true });
   }
   return send(res, 404, { error: 'unknown endpoint' });

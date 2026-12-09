@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Booking form</title>
+    <style>
+      body {
+        margin: 0;
+        font:
+          15px/1.4 system-ui,
+          sans-serif;
+        background: #f3f6ff;
+      }
+      h2 {
+        margin: 0;
+        padding: 16px 24px 0;
+        font-size: 18px;
+      }
+      p {
+        margin: 0;
+        padding: 4px 24px;
+      }
+      button {
+        position: absolute;
+        left: 24px;
+        top: 96px;
+        width: 140px;
+        height: 40px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- A page from another site, embedded in comments.html: the comment layer cannot see into it, and a press on it
+         never reaches the page around it. It tells that page when its button was pressed, so the page comments check
+         can prove that a press over the frame in pick mode did not go through. -->
+    <h2>Book a visit</h2>
+    <p>Pick a time that works.</p>
+    <button type="button" id="book">Book now</button>
+    <script>
+      document.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (button) parent.postMessage({ framePressed: button.textContent.trim() }, '*');
+      });
+    </script>
+  </body>
+</html>

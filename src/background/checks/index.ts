@@ -14,6 +14,7 @@ import './panel-run';
 import './panel-helpers';
 import './page-border';
 import './page-comments';
+import './page-comments-site';
 import './restart-restore';
 import './panel-runs';
 import './injection-entry';

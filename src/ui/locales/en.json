@@ -787,5 +787,9 @@
   "comments.layer.picking": "Commenting",
   "comments.layer.stop": "Done",
   "comments.layer.moved": "May have moved",
-  "comments.layer.failed": "That didn't save. Try again."
+  "comments.layer.failed": "That didn't save. Try again.",
+  "comments.picture": "Screenshot of comment {n}",
+  "comments.layer.rectangle": "Rectangle",
+  "comments.layer.circle": "Circle",
+  "comments.layer.picture": "Screenshot"
 }

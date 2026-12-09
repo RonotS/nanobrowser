@@ -787,5 +787,9 @@
   "comments.layer.picking": "正在註解",
   "comments.layer.stop": "完成",
   "comments.layer.moved": "位置可能已變",
-  "comments.layer.failed": "沒有儲存成功，請再試一次。"
+  "comments.layer.failed": "沒有儲存成功，請再試一次。",
+  "comments.picture": "註解 {n} 的截圖",
+  "comments.layer.rectangle": "矩形",
+  "comments.layer.circle": "圓形",
+  "comments.layer.picture": "截圖"
 }

@@ -3,12 +3,15 @@
 // list shows this page's comments, the person's own with the ones sent to them, or everyone's for a role that sees
 // all. A row opens its page and flashes its pin. Picked rows can be sent to a teammate (their checklist, and a
 // message in their Discord 1-on-1 channel), shared by a link with someone outside the team (pictures of each page
-// with the pins numbered, taken when the link is made), or handed to the chat.
+// with the pins numbered, taken when the link is made), or handed to the chat. A comment that has a picture shows it
+// under its words: the part of the page it is on, as it looked when the comment was made (Aaron that evening: "under
+// the comment section, also show the screenshot for context comparison").
 //
 // The worker keeps the pins on pages in step (src/extension/comments.ts); this view reads and writes Command Center
 // itself and tells the worker when something changed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   commentPagesStorage,
   commentPinsStorage,
@@ -17,6 +20,7 @@ import {
   pageKeyOf,
   readChecklist,
   readCommentPeople,
+  readCommentPicture,
   readPageComments,
   readShares,
   removeComment,
@@ -524,65 +528,142 @@ function CommentRow({
     comment.replies.length ? t('comments.replies', { n: comment.replies.length }) : '',
   ].filter(Boolean);
   return (
-    <li className="group flex items-start gap-2 px-3 py-1.5 hover:bg-nb-surface/60">
-      <input
-        type="checkbox"
-        checked={picked}
-        onChange={onToggle}
-        aria-label={t('comments.pick', { n: comment.number })}
-        className="mt-1 size-3.5 shrink-0 cursor-pointer accent-nb-accent"
-      />
-      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left">
-        <span
-          className={`mt-0.5 flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-bold text-white ${
-            done ? 'bg-emerald-600' : comment.forMe ? 'bg-amber-500' : 'bg-nb-accent'
-          }`}>
-          {opening ? <SpinnerIcon size={11} className="animate-spin" /> : comment.number}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className={`line-clamp-3 text-sm ${done ? 'text-nb-muted line-through' : 'text-nb-fg'}`}>
-            {comment.body}
+    <li className="group px-3 py-1.5 hover:bg-nb-surface/60">
+      <div className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          checked={picked}
+          onChange={onToggle}
+          aria-label={t('comments.pick', { n: comment.number })}
+          className="mt-1 size-3.5 shrink-0 cursor-pointer accent-nb-accent"
+        />
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left">
+          <span
+            className={`mt-0.5 flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-bold text-white ${
+              done ? 'bg-emerald-600' : comment.forMe ? 'bg-amber-500' : 'bg-nb-accent'
+            }`}>
+            {opening ? <SpinnerIcon size={11} className="animate-spin" /> : comment.number}
           </span>
-          <span className="block truncate text-[11px] text-nb-muted">{meta.join(' · ')}</span>
-          {notHere ? (
-            <span className="block truncate text-[11px] text-amber-500" title={comment.excerpt}>
-              {t('comments.notHere')}
-              {comment.on ? ` · ${comment.on}` : ''}
+          <span className="min-w-0 flex-1">
+            <span className={`line-clamp-3 text-sm ${done ? 'text-nb-muted line-through' : 'text-nb-fg'}`}>
+              {comment.body}
             </span>
-          ) : null}
-        </span>
-      </button>
-      {sure ? (
-        <span className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={onRemove}
-            className="cursor-pointer rounded-md px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/10">
-            {t('comments.removeSure')}
-          </button>
-          <IconButton label={t('comments.cancel')} onClick={() => setSure(false)}>
-            <CloseIcon size={13} />
-          </IconButton>
-        </span>
-      ) : (
-        <span className="flex shrink-0 items-center">
-          {comment.canRemove ? (
-            <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-              <IconButton label={t('comments.remove')} onClick={() => setSure(true)}>
-                <TrashIcon size={13} />
-              </IconButton>
-            </span>
-          ) : null}
-          <IconButton
-            label={t(done ? 'comments.reopen' : 'comments.markDone')}
-            pressed={done}
-            disabled={busy === `done:${comment.id}`}
-            onClick={onDone}>
-            {done ? <RestartIcon size={13} /> : <CheckIcon size={14} />}
-          </IconButton>
-        </span>
-      )}
+            <span className="block truncate text-[11px] text-nb-muted">{meta.join(' · ')}</span>
+            {notHere ? (
+              <span className="block truncate text-[11px] text-amber-500" title={comment.excerpt}>
+                {t('comments.notHere')}
+                {comment.on ? ` · ${comment.on}` : ''}
+              </span>
+            ) : null}
+          </span>
+        </button>
+        {sure ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={onRemove}
+              className="cursor-pointer rounded-md px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/10">
+              {t('comments.removeSure')}
+            </button>
+            <IconButton label={t('comments.cancel')} onClick={() => setSure(false)}>
+              <CloseIcon size={13} />
+            </IconButton>
+          </span>
+        ) : (
+          <span className="flex shrink-0 items-center">
+            {comment.canRemove ? (
+              <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <IconButton label={t('comments.remove')} onClick={() => setSure(true)}>
+                  <TrashIcon size={13} />
+                </IconButton>
+              </span>
+            ) : null}
+            <IconButton
+              label={t(done ? 'comments.reopen' : 'comments.markDone')}
+              pressed={done}
+              disabled={busy === `done:${comment.id}`}
+              onClick={onDone}>
+              {done ? <RestartIcon size={13} /> : <CheckIcon size={14} />}
+            </IconButton>
+          </span>
+        )}
+      </div>
+      {comment.picture ? <CommentPicture comment={comment} /> : null}
     </li>
+  );
+}
+
+/**
+ * A comment's picture, under its words: the part of the page it is on, as it looked when the comment was made, to
+ * hold against the page as it is now. Read from Command Center when the row comes into view; pressed, it opens large.
+ */
+function CommentPicture({ comment }: { comment: PageComment }) {
+  const holder = useRef<HTMLDivElement>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  const [large, setLarge] = useState(false);
+  useEffect(() => {
+    const node = holder.current;
+    if (!node) return undefined;
+    const stop = new AbortController();
+    let url: string | null = null;
+    const seen = new IntersectionObserver(
+      entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        seen.disconnect();
+        void readCommentPicture(comment.id, stop.signal)
+          .then(blob => {
+            if (!blob || stop.signal.aborted) return;
+            url = URL.createObjectURL(blob);
+            setSrc(url);
+          })
+          .catch(() => undefined);
+      },
+      { rootMargin: '240px' },
+    );
+    seen.observe(node);
+    return () => {
+      seen.disconnect();
+      stop.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [comment.id]);
+  const { width, height } = comment.picture ?? { width: null, height: null };
+  const label = t('comments.picture', { n: comment.number });
+  return (
+    // The picture's own shape is kept free before it loads, so the list does not jump.
+    <div
+      ref={holder}
+      className="ml-[22px] mt-1.5"
+      style={{ aspectRatio: width && height ? `${width} / ${height}` : '16 / 9' }}>
+      {src ? (
+        <button
+          type="button"
+          onClick={() => setLarge(true)}
+          aria-label={label}
+          title={label}
+          className="block size-full cursor-zoom-in overflow-hidden rounded-lg border border-nb-border/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent">
+          <img src={src} alt="" className="size-full object-cover" />
+        </button>
+      ) : (
+        <div className="size-full rounded-lg border border-nb-border/40 bg-nb-surface/60" />
+      )}
+      {src ? (
+        <Dialog.Root open={large} onOpenChange={setLarge}>
+          <Dialog.Portal>
+            <Dialog.Content
+              onClick={() => setLarge(false)}
+              className="fixed inset-0 z-50 flex cursor-zoom-out flex-col items-center justify-center gap-2 bg-black/85 p-3 focus:outline-none">
+              <Dialog.Title className="sr-only">{label}</Dialog.Title>
+              <Dialog.Description className="sr-only">{comment.body}</Dialog.Description>
+              <img src={src} alt="" className="max-h-full max-w-full rounded-lg object-contain" />
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      ) : null}
+    </div>
   );
 }
 

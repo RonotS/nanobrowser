@@ -787,5 +787,9 @@
   "comments.layer.picking": "正在批注",
   "comments.layer.stop": "完成",
   "comments.layer.moved": "位置可能已变",
-  "comments.layer.failed": "没有保存成功，请重试。"
+  "comments.layer.failed": "没有保存成功，请重试。",
+  "comments.picture": "批注 {n} 的截图",
+  "comments.layer.rectangle": "矩形",
+  "comments.layer.circle": "圆形",
+  "comments.layer.picture": "截图"
 }
