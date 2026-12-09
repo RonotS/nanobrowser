@@ -37,6 +37,7 @@
 //   POST|GET /__cc/api/ai-browser/comments/<id>/picture   a comment's own picture (a JPEG)
 //   GET  /__cc/page-review/<id>   the page a share link opens
 //   POST /__cc/reset              forgets every comment and link;  GET /__cc/state  what it holds
+//   POST /__cc/slow { ms }        a new comment takes that long to be kept, as on a real connection (0: at once)
 //   POST /__posthog/i/v0/e/       a fake PostHog capture endpoint for analytics: records each event; answers 503 while
 //                                 failures are queued
 //   GET  /__posthog/events        the events it received, oldest first
@@ -393,6 +394,8 @@ const TEAM = [ME, { id: 'm-dev', name: 'Devon Builder' }];
 const cc = { comments: [], shares: [], made: 0 };
 /** Each comment's own picture, by the comment's id (kept out of `cc`, which /__cc/state answers whole). */
 const ccPictures = new Map();
+/** How long a new comment takes to be kept (POST /__cc/slow): a real Command Center is a second away, not a millisecond. */
+let ccSlowMs = 0;
 
 function ccPageKey(raw) {
   let u;
@@ -468,7 +471,13 @@ async function handleCommandCenter(req, res, url) {
     cc.comments.length = 0;
     cc.shares.length = 0;
     ccPictures.clear();
+    ccSlowMs = 0;
     return send(res, 200, { ok: true });
+  }
+  if (path === '/slow' && method === 'POST') {
+    const ms = Number(JSON.parse((await readBody(req)) || '{}').ms);
+    ccSlowMs = ms > 0 && ms <= 10_000 ? ms : 0;
+    return send(res, 200, { ok: true, ms: ccSlowMs });
   }
   if (path === '/state') return send(res, 200, cc);
   if (path.startsWith('/page-review/')) {
@@ -507,6 +516,7 @@ async function handleCommandCenter(req, res, url) {
   }
   if (rest.length === 0 && method === 'POST') {
     const input = await json();
+    if (ccSlowMs) await new Promise(r => setTimeout(r, ccSlowMs));
     const pageKey = ccPageKey(input.pageUrl);
     if (!pageKey || !String(input.body ?? '').trim()) return send(res, 400, { error: 'Write the comment first.' });
     const comment = {
