@@ -5,16 +5,20 @@
 // side panel and the page's layer share: the types, the calls, and the little the browser keeps itself.
 //
 // - A comment is pinned to an element of the real page: its fingerprint (`PinAnchor`, ./pin-anchor) and a little of
-//   its own text, never a picture (Aaron the same day: "I want everything to be live and also interactive").
+//   its own text, so the page stays live (Aaron the same day: "I want everything to be live and also interactive").
+//   It can be a drawn rectangle or circle instead of a pin, which is how a part of an embedded frame is marked.
+// - A comment also keeps one small picture of the part of the page it is on, taken when it is made (Aaron that
+//   evening: "under the comment section, also show the screenshot for context comparison"): what it looked like
+//   then, beside the live page now. Card numbers and codes in it are painted over.
 // - Every signed-in teammate who opens the page sees its pins. Which pages have open comments is a short list read
 //   from Command Center (`commentPagesStorage`); a page's comments are asked for only when the person is on one of
 //   those pages, so the addresses a person browses never leave the browser.
 // - The checklist in the side panel (Comments on the rail): what a person made and what was sent to them.
 // - A share link for someone outside the team: pictures of each page with the pins numbered, taken by this browser
-//   when the link is made, and the comments. Those are the only pictures page comments keep.
+//   when the link is made, and the comments with their own pictures.
 import { CommandCenterError, commandCenterFetch, freshConnection } from './command-center';
 import { createStorage } from './storage';
-import type { PinAnchor } from './pin-anchor';
+import type { Box, PinAnchor } from './pin-anchor';
 
 export type { PinAnchor } from './pin-anchor';
 
@@ -45,6 +49,8 @@ export interface PageComment {
   replies: Array<{ id: string; author: { id: string; name: string }; mine: boolean; body: string; createdAt: string }>;
   canEdit: boolean;
   canRemove: boolean;
+  /** Its picture of the page from when it was made: where Command Center serves it, and its size. */
+  picture?: { path: string; width: number | null; height: number | null } | null;
 }
 
 /** A link that shows comments to someone outside the team (Command Center's ShareView). */
@@ -63,9 +69,32 @@ export interface CommentShare {
 }
 
 /**
+ * Sites that name WHOSE page it is in the query, not the path: there that one part of the query is part of the
+ * page. Meta's Ads Manager has one path for every ad account (`/adsmanager/manage/campaigns?act=<account>`), so
+ * without `act` a comment on one client's campaigns would show on every client's. The first key the address has is
+ * the one kept.
+ */
+const WHOSE_PAGE: Array<{ host: RegExp; keys: string[] }> = [
+  { host: /(^|\.)facebook\.com$/, keys: ['act', 'business_id'] },
+];
+
+function whoseQuery(u: URL): string {
+  const host = u.host.toLowerCase();
+  for (const site of WHOSE_PAGE) {
+    if (!site.host.test(host)) continue;
+    for (const key of site.keys) {
+      const value = u.searchParams.get(key)?.trim();
+      if (value && /^[\w.-]{1,80}$/.test(value)) return `?${key}=${value}`;
+    }
+  }
+  return '';
+}
+
+/**
  * The page a comment is on: host and path, without the query, so one page's comments stay together whatever filter
- * is in its address; a hash that is a route counts. Null for what is not a web page. Command Center's `pageKeyOf`
- * is the same rule: keep them in step.
+ * is in its address; a hash that is a route counts, and so does the part of the query that names whose page it is
+ * on a site that keeps it there (`WHOSE_PAGE`). Null for what is not a web page. Command Center's `pageKeyOf` is
+ * the same rule: keep them in step.
  */
 export function pageKeyOf(url: string | undefined | null): string | null {
   if (!url) return null;
@@ -78,7 +107,7 @@ export function pageKeyOf(url: string | undefined | null): string | null {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   const path = u.pathname.replace(/\/+$/, '') || '/';
   const route = /^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, '').replace(/\/+$/, '') : '';
-  return `${u.host.toLowerCase()}${path}${route}`;
+  return `${u.host.toLowerCase()}${path}${whoseQuery(u)}${route}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -189,7 +218,23 @@ export type CommentsPageMessage =
       anchor: PinAnchor;
       excerpt: string;
       body: string;
+      /** The picture taken for it a moment before (`shoot`), by its token. */
+      shot?: string | null;
     }
+  | {
+      /**
+       * Take the comment's picture now: the layer has hidden itself but the mark. `region` is the part of the screen
+       * to keep and `masks` the boxes in it to paint over (card numbers, codes), all in CSS pixels of a screen
+       * `view` wide. Answers `{ shot }`: a token the comment is then made with, or null when no picture was taken.
+       */
+      type: 'kai-comments-page';
+      op: 'shoot';
+      region: Box;
+      masks: Box[];
+      view: { w: number; h: number };
+    }
+  /** A comment's picture, for its thread on the page. Answers `{ picture }`: a data URL, or null. */
+  | { type: 'kai-comments-page'; op: 'picture'; id: string }
   | { type: 'kai-comments-page'; op: 'reply'; id: string; body: string }
   | { type: 'kai-comments-page'; op: 'status'; id: string; status: 'open' | 'done' }
   | { type: 'kai-comments-page'; op: 'edit'; id: string; body: string }
@@ -296,6 +341,39 @@ export function sendComments(ids: string[], to: string, note: string): Promise<S
 
 export async function readShares(signal?: AbortSignal): Promise<CommentShare[]> {
   return (await comments<{ shares: CommentShare[] }>('/shares', { signal })).shares;
+}
+
+/** A request whose answer is not JSON (a picture's bytes). */
+async function commentsRaw(path: string, init: RequestInit = {}): Promise<Response> {
+  const connection = await freshConnection();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', 'Bearer token');
+  return commandCenterFetch(`${connection.url}/api/ai-browser/comments${path}`, { ...init, headers });
+}
+
+/**
+ * Keeps a comment's picture (a JPEG as a data URL) with it. A Command Center from before pictures answers 404,
+ * and the comment simply has none.
+ */
+export async function saveCommentPicture(
+  id: string,
+  picture: { dataUrl: string; width: number; height: number },
+): Promise<void> {
+  const query = new URLSearchParams({ w: String(picture.width), h: String(picture.height) });
+  const response = await commentsRaw(`/${encodeURIComponent(id)}/picture?${query}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: dataUrlBytes(picture.dataUrl) as unknown as BodyInit,
+  });
+  if (!response.ok) throw new CommandCenterError(`Command Center answered ${response.status}.`, response.status);
+}
+
+/** A comment's picture; null when it has none. */
+export async function readCommentPicture(id: string, signal?: AbortSignal): Promise<Blob | null> {
+  const response = await commentsRaw(`/${encodeURIComponent(id)}/picture`, { signal });
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  return blob.type.startsWith('image/') && blob.size > 0 ? blob : null;
 }
 
 /** The bytes of a `data:` URL. */

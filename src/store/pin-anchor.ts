@@ -1,9 +1,14 @@
 // A pin's anchor, and finding its element again (tested). Page comments (Aaron 2026-12-08: "a Markup clone … inside
 // Bash AI … make comments on particular sections, items, or elements … It gets remembered") keep where a comment
-// is, never a picture of it: the element's fingerprint (`PinAnchor`). The page changes between visits (a redeploy, a
-// re-sorted table, a number that moved on), so the element is found again by score: each candidate on the page is
-// printed the same way (`ElementPrint`) and compared part by part. A good match is the pin's place; a middling one
-// is drawn as "might have moved"; no match and the comment is listed as not found, with its text excerpt.
+// is: the element's fingerprint (`PinAnchor`). The page changes between visits (a redeploy, a re-sorted table, a
+// number that moved on), so the element is found again by score: each candidate on the page is printed the same way
+// (`ElementPrint`) and compared part by part. A good match is the pin's place; a middling one is drawn as "might have
+// moved"; no match and the comment is listed as not found, with its text excerpt.
+//
+// A comment can be a drawn rectangle or circle instead of a pin (`PinShape`; Aaron the same evening: "For the
+// embedded frames, allow user to draw a circle or rectangle instead of a pin"): its box is kept as parts of its
+// element's box, so it stays on the element like a pin does. On an embedded frame the element is the frame itself.
+// The boxes for a shape and for a comment's picture are worked out here too (`shapeIn`, `shapeBox`, `pictureRegion`).
 //
 // No DOM here: src/ui/comment-dom.ts prints elements and runs the search. Command Center's copy of `PinAnchor` is
 // kinetic-command-center/src/lib/page-comments.ts (cleanAnchor): keep them in step.
@@ -37,6 +42,130 @@ export interface PinAnchor extends ElementPrint {
   box: { x: number; y: number; w: number; h: number };
   page: { w: number; h: number };
   view: { w: number; h: number };
+  /** The comment is this drawn shape on the element, not a pin. */
+  shape?: PinShape;
+}
+
+/** A box on the screen or the page, in CSS pixels. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * A drawn rectangle or circle: its box as parts of its element's box (0 is the element's left or top edge, 1 its
+ * right or bottom), so it follows the element as the page scrolls, resizes and redraws. It may reach past the
+ * element a little. Command Center keeps the same bounds (`cleanShape`).
+ */
+export interface PinShape {
+  kind: 'rect' | 'ellipse';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Drawn smaller than this on either side, it was a click, not a shape. */
+export const SHAPE_MIN = 10;
+
+const within = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+const frac = (n: number) => Math.round(n * 10_000) / 10_000;
+
+/** A box drawn on the screen as a shape of the element whose box is `el`; null when the element has no size. */
+export function shapeIn(el: Box, drawn: Box, kind: PinShape['kind']): PinShape | null {
+  if (!(el.w > 0) || !(el.h > 0) || !(drawn.w > 0) || !(drawn.h > 0)) return null;
+  return {
+    kind,
+    x: frac(within((drawn.x - el.x) / el.w, -4, 5)),
+    y: frac(within((drawn.y - el.y) / el.h, -4, 5)),
+    w: frac(within(drawn.w / el.w, 0.0001, 8)),
+    h: frac(within(drawn.h / el.h, 0.0001, 8)),
+  };
+}
+
+/** Where a shape is now, from where its element is now. */
+export function shapeBox(el: Box, shape: PinShape): Box {
+  return { x: el.x + shape.x * el.w, y: el.y + shape.y * el.h, w: shape.w * el.w, h: shape.h * el.h };
+}
+
+/** The part two boxes share; null when they do not touch. */
+export function overlap(a: Box, b: Box): Box | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const w = Math.min(a.x + a.w, b.x + b.w) - x;
+  const h = Math.min(a.y + a.h, b.y + b.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/**
+ * The part of the screen a comment's picture shows: what the comment is on (`mark`, on the screen) with room around
+ * it for context, at least a readable size, and never past the screen. Null when the mark is not on the screen.
+ */
+export function pictureRegion(mark: Box, view: { w: number; h: number }): Box | null {
+  const screen = { x: 0, y: 0, w: view.w, h: view.h };
+  if (!overlap(mark, screen)) return null;
+  const padX = within(mark.w * 0.35, 150, 320);
+  const padY = within(mark.h * 0.35, 110, 240);
+  let w = Math.max(mark.w + 2 * padX, 560);
+  let h = Math.max(mark.h + 2 * padY, 340);
+  w = Math.min(w, view.w);
+  h = Math.min(h, view.h);
+  // Centred on the mark, then moved back onto the screen.
+  const x = within(mark.x + mark.w / 2 - w / 2, 0, view.w - w);
+  const y = within(mark.y + mark.h / 2 - h / 2, 0, view.h - h);
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
+/**
+ * How a picture is cut from a capture of the screen. `region` and `masks` are in the page's own pixels on a screen
+ * `view` wide; the capture has its own size (twice the page's on a Retina display, more or less when the page is
+ * zoomed). Answers the part of the capture to take (`source`), the size to draw it at (at most `maxWidth` wide), and
+ * the boxes to paint over, in the drawn picture's pixels. No `region` is the whole screen.
+ */
+export function cropPlan(
+  capture: { w: number; h: number },
+  view: { w: number; h: number },
+  maxWidth: number,
+  region: Box | null,
+  masks: Box[],
+): { source: Box; width: number; height: number; masks: Box[] } | null {
+  if (!(capture.w > 0 && capture.h > 0 && view.w > 0 && view.h > 0 && maxWidth > 0)) return null;
+  const k = capture.w / view.w;
+  const whole = { x: 0, y: 0, w: view.w, h: capture.h / k };
+  const shown = region ? overlap(region, whole) : whole;
+  if (!shown) return null;
+  const x = within(Math.round(shown.x * k), 0, capture.w - 1);
+  const y = within(Math.round(shown.y * k), 0, capture.h - 1);
+  const source = {
+    x,
+    y,
+    w: within(Math.round(shown.w * k), 1, capture.w - x),
+    h: within(Math.round(shown.h * k), 1, capture.h - y),
+  };
+  const drawn = Math.min(1, maxWidth / source.w);
+  const f = k * drawn;
+  return {
+    source,
+    width: Math.max(1, Math.round(source.w * drawn)),
+    height: Math.max(1, Math.round(source.h * drawn)),
+    // A painted box is never smaller than what it hides: rounded outwards.
+    masks: masks.flatMap(mask => {
+      const cut = overlap(mask, shown);
+      if (!cut) return [];
+      const left = Math.floor((cut.x - shown.x) * f);
+      const top = Math.floor((cut.y - shown.y) * f);
+      return [
+        {
+          x: left,
+          y: top,
+          w: Math.ceil((cut.x + cut.w - shown.x) * f) - left,
+          h: Math.ceil((cut.y + cut.h - shown.y) * f) - top,
+        },
+      ];
+    }),
+  };
 }
 
 export const PRINT_LIMITS = { css: 800, name: 200, text: 240, heading: 200, context: 240, attr: 300 } as const;
@@ -52,6 +181,26 @@ export function squash(value: string | null | undefined, max: number): string {
  */
 export function hideNumbers(text: string): string {
   return text.replace(/\b\d(?:[ -]?\d){12,18}\b/g, '[hidden]');
+}
+
+/**
+ * Whether a run of digits is a card number: 13 to 19 digits that pass the check every card number passes (Luhn). A
+ * picture paints these over; an id that long (an ad account, a campaign) is one time in ten taken for a card, which
+ * costs a painted box and nothing else. The same rule as the control layer's `looksLikeCardNumber`.
+ */
+export function cardLike(value: string): boolean {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
 }
 
 const words = (s: string) =>

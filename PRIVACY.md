@@ -23,15 +23,16 @@ Bash AI signs in with your Command Center account and sends everything through C
 
 ## Page comments
 
-When you press **Add comment** in the Comments view and click something on a page, Bash AI saves in Command Center:
+When you press **Add comment** in the Comments view and click something on a page, or draw a rectangle or a circle on it, Bash AI saves in Command Center:
 
 - **The comment**: your words, your name, the page's address and title, and when it was made.
-- **Where it is pinned**: a description of the element you clicked (its kind, its label, its place in the page, the nearest heading and the text of the row or card around it) and a short piece of its own text, so the pin can find it again. Long numbers such as card numbers are replaced with "[hidden]", and what is typed into a field is never kept. No picture of the page is saved with a comment.
+- **Where it is pinned**: a description of the element you clicked (its kind, its label, its place in the page, the nearest heading and the text of the row or card around it) and a short piece of its own text, so the pin can find it again. Long numbers such as card numbers are replaced with "[hidden]", and what is typed into a field is never kept in this description.
+- **One picture**: the part of the page the comment is on, with some of the page around it, as it was on your screen when you sent the comment. It shows whatever was on that part of the screen, including text typed there. Before it leaves your browser, password, card and one-time-code fields, payment frames and card numbers written in the page are painted over; this is best effort, and what is inside a frame from another site cannot be checked. The picture is shown under the comment, to you and to the teammates who can see the comment.
 
 Every signed-in teammate who opens that page sees its pins. To know where to draw pins, Bash AI reads from Command Center a short list of the pages that have an open comment. It asks Command Center about a page only when you are on one of those pages or press Add comment there, so the addresses of the other pages you visit are not sent.
 
 - **Send to a teammate.** The comments you pick show in that teammate's checklist, and Command Center tells them in a 1-on-1 Discord message.
-- **Share link.** When you make a link for someone outside the company, your browser takes pictures of the pages with the picked pins on them, shows them to you first, and sends them to Command Center with the comments. Anyone with the link can see those pictures and comments, without signing in, for 30 days or until you turn the link off. These are the only pictures page comments keep, so check them for anything that should not leave the company before you create the link.
+- **Share link.** When you make a link for someone outside the company, your browser takes pictures of the pages with the picked pins on them, shows them to you first, and sends them to Command Center with the comments. Anyone with the link can see those pictures and comments, without signing in, for 30 days or until you turn the link off. The link also shows each picked comment's own picture. Check the pictures for anything that should not leave the company before you create the link.
 
 ## The meeting notetaker
 

@@ -1,12 +1,24 @@
 // Page comments, the part that reads the page: printing an element the way an anchor keeps it, taking the anchor
 // and the text excerpt of an element a person picked, and finding an anchor's element again on a page that changed
 // (the rules and the scores: src/store/pin-anchor.ts). It runs in the page, in the extension's world, in the top
-// frame only: an element inside an embedded frame cannot be picked, and one inside a shadow root is taken as its
-// host.
+// frame only: an element inside an embedded frame cannot be picked (the frame itself is, with a drawn shape or a pin
+// on a spot of it), and one inside a shadow root is taken as its host.
 //
 // Nothing a person typed is ever read: a field's value is not part of its print, and the excerpt keeps no `value`.
-import { PRINT_LIMITS, alike, bestMatch, hideNumbers, lastingId, squash } from '@src/store/pin-anchor';
-import type { ElementPrint, PinAnchor, PinState } from '@src/store/pin-anchor';
+// For a comment's picture this file says which boxes of the screen are painted over (`maskBoxes`): fields for card
+// numbers and codes, card numbers in the page's text, and payment frames.
+import {
+  PRINT_LIMITS,
+  alike,
+  bestMatch,
+  cardLike,
+  hideNumbers,
+  lastingId,
+  overlap,
+  shapeIn,
+  squash,
+} from '@src/store/pin-anchor';
+import type { Box, ElementPrint, PinAnchor, PinShape, PinState } from '@src/store/pin-anchor';
 
 /** The layer's own host element carries this, so the page's elements are never mistaken for it. */
 export const LAYER_ATTR = 'data-bash-ai-comments';
@@ -14,6 +26,9 @@ export const LAYER_ATTR = 'data-bash-ai-comments';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
 const AROUND = 'tr,li,[role="row"],[role="listitem"],article,fieldset,form,dialog,[role="dialog"],section';
 const PRESSABLE = 'button,a[href],[role="button"],[role="link"],[role="tab"],[role="menuitem"],summary';
+/** Another document inside the page: the layer cannot see into it, and a press on it never reaches the page. */
+export const FRAMES = 'iframe,frame,embed,object';
+export const isFrame = (el: Element | null): boolean => Boolean(el?.matches(FRAMES));
 const FIELDS = new Set(['input', 'textarea', 'select']);
 const KEPT_ATTRS = ['id', 'data-testid', 'data-test', 'data-cy', 'name', 'href', 'type', 'for'] as const;
 const EXCERPT_ATTRS = [
@@ -214,15 +229,140 @@ export function anchorOf(el: Element, clientX: number, clientY: number): PinAnch
   };
 }
 
+export const boxOf = (el: Element): Box => {
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+};
+
+/**
+ * The element a drawn shape belongs to: the frame it was drawn on, else the smallest element around its middle that
+ * holds all of it, else the page's body. The shape is kept as parts of that element's box.
+ */
+export function shapeHost(drawn: Box, frame: Element | null): Element {
+  if (frame) return frame;
+  const [cx, cy] = [drawn.x + drawn.w / 2, drawn.y + drawn.h / 2];
+  const start =
+    document
+      .elementsFromPoint(cx, cy)
+      .find(el => !isOurs(el) && el !== document.documentElement && el !== document.body) ?? null;
+  for (
+    let node = start;
+    node && node !== document.body && node !== document.documentElement;
+    node = node.parentElement
+  ) {
+    const r = node.getBoundingClientRect();
+    const holds =
+      r.left <= drawn.x + 1 &&
+      r.top <= drawn.y + 1 &&
+      r.right >= drawn.x + drawn.w - 1 &&
+      r.bottom >= drawn.y + drawn.h - 1;
+    if (holds) return node;
+  }
+  return document.body;
+}
+
+/** The anchor of a shape a person drew (`drawn`, on the screen) on the element it belongs to. */
+export function anchorOfShape(el: Element, drawn: Box, kind: PinShape['kind']): PinAnchor | null {
+  const shape = shapeIn(boxOf(el), drawn, kind);
+  if (!shape) return null;
+  // The pin's own point is the middle of the shape: what an older Command Center, which keeps no shape, still shows.
+  return { ...anchorOf(el, drawn.x + drawn.w / 2, drawn.y + drawn.h / 2), shape };
+}
+
+/** Names that mean a card number, its code, or a one-time code: what a picture must never show. */
+const SECRET_FIELD =
+  /card.?(number|no\b|num)|cc.?(num|number|csc|exp)|\bcvc\b|\bcvv\b|\bcsc\b|security.?code|one.?time|\botp\b|verification.?code|passcode|\bssn\b|routing.?number|account.?number/i;
+const SECRET_AUTOCOMPLETE = /cc-|one-time-code|password/;
+const PAYMENT_FRAME =
+  /stripe|braintree|adyen|paypal|squareup|recurly|chargebee|authorize\.net|checkout\.com|spreedly|payment|card.?(number|field|element)|\bcvc\b|\bcvv\b/i;
+const CARD_NUMBER = /\b\d(?:[ -]?\d){12,18}\b/g;
+const TEXT_NODES_CAP = 20_000;
+
+function secretField(el: Element): boolean {
+  if (el.localName !== 'input' && el.localName !== 'textarea') return false;
+  if ((el.getAttribute('type') ?? '').toLowerCase() === 'password') return true;
+  if (SECRET_AUTOCOMPLETE.test((el.getAttribute('autocomplete') ?? '').toLowerCase())) return true;
+  const named = ['name', 'id', 'placeholder', 'aria-label', 'data-testid'].map(a => el.getAttribute(a) ?? '').join(' ');
+  return SECRET_FIELD.test(named) || SECRET_FIELD.test(nameOf(el));
+}
+
+function paymentFrame(el: Element): boolean {
+  let src = '';
+  try {
+    const u = new URL(el.getAttribute('src') ?? '', location.href);
+    src = `${u.host}${u.pathname}`;
+  } catch {
+    // A frame with no address of its own.
+  }
+  return PAYMENT_FRAME.test(`${el.getAttribute('title') ?? ''} ${el.getAttribute('name') ?? ''} ${src}`);
+}
+
+/**
+ * The boxes of `region` (a part of the screen) that a picture of it must not show, on the screen: fields for a
+ * password, a card or a code, payment frames, and card numbers written in the page. Best effort: what is inside any
+ * other embedded frame cannot be seen from here.
+ */
+export function maskBoxes(region: Box): Box[] {
+  const boxes: Box[] = [];
+  const add = (r: DOMRect | Box) => {
+    const box = 'width' in r ? { x: r.left, y: r.top, w: r.width, h: r.height } : r;
+    const inside = overlap(box, region);
+    if (inside && boxes.length < 200) boxes.push(inside);
+  };
+  for (const el of document.querySelectorAll('input,textarea')) {
+    if (!isOurs(el) && secretField(el)) add(el.getBoundingClientRect());
+  }
+  for (const el of document.querySelectorAll(FRAMES)) {
+    if (!isOurs(el) && paymentFrame(el)) add(el.getBoundingClientRect());
+  }
+  if (document.body) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let seen = 0, node = walker.nextNode(); node && seen < TEXT_NODES_CAP; node = walker.nextNode(), seen++) {
+      const text = node.nodeValue ?? '';
+      if (text.length < 13) continue;
+      CARD_NUMBER.lastIndex = 0;
+      for (let match = CARD_NUMBER.exec(text); match; match = CARD_NUMBER.exec(text)) {
+        const parent = node.parentElement;
+        if (!parent || isOurs(parent) || parent.closest('script,style,noscript')) break;
+        // A long id (an ad account, a campaign) stays readable; a card number does not.
+        if (!cardLike(match[0])) continue;
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        for (const rect of range.getClientRects()) add(rect);
+      }
+    }
+    range.detach();
+  }
+  return boxes.map(b => ({
+    x: Math.floor(b.x) - 2,
+    y: Math.floor(b.y) - 2,
+    w: Math.ceil(b.w) + 4,
+    h: Math.ceil(b.h) + 4,
+  }));
+}
+
+/** A frame's own site, for the excerpt: the host only, since the rest of an address can hold a token. */
+function frameHost(el: Element): string {
+  if (!isFrame(el)) return '';
+  try {
+    return new URL(el.getAttribute('src') ?? el.getAttribute('data') ?? '', location.href).host;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * A little of the element's own markup and text, and of what is around it, kept with the comment so a pin whose
- * element is gone still says what it was on. Text, never a picture; no typed value, no card number.
+ * element is gone still says what it was on. Text; no typed value, no card number.
  */
 export function excerptOf(el: Element): string {
-  const attrs = EXCERPT_ATTRS.map(name => {
-    const value = el.getAttribute(name);
-    return value ? ` ${name}="${squash(value, 120).replace(/"/g, "'")}"` : '';
-  }).join('');
+  const host = frameHost(el);
+  const attrs =
+    EXCERPT_ATTRS.map(name => {
+      const value = el.getAttribute(name);
+      return value ? ` ${name}="${squash(value, 120).replace(/"/g, "'")}"` : '';
+    }).join('') + (host ? ` from="${host}"` : '');
   const own = textOf(el);
   const around = contextOf(el);
   const heading = headingOf(el);
@@ -247,6 +387,8 @@ const SAME_TAG_CAP = 5_000;
  * says nothing, the first of its tag). Each is printed and scored; the surest one wins.
  */
 export function findAnchor(anchor: PinAnchor): { el: Element | null; state: PinState; score: number } {
+  // A shape drawn over no one element is kept on the body, and a page has one.
+  if (anchor.tag === 'body' && document.body) return { el: document.body, state: 'found', score: 1 };
   const picked = new Set<Element>();
   const add = (el: Element | null | undefined) => {
     if (el && !isOurs(el) && el !== document.documentElement && el !== document.body) picked.add(el);

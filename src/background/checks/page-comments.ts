@@ -10,6 +10,13 @@
 // a reply and Done; another view of the same app (a hash route) has its own pins; a row of the checklist opens its
 // page and its pin; Send puts comments on a teammate's list; a share link gets pictures of every page with the pins
 // numbered, and can be switched off; and the pins are out of the way while the agent works in the tab.
+//
+// Shapes, frames and pictures (Aaron that evening: "For the embedded frames, allow user to draw a circle or rectangle
+// instead of a pin"; "under the comment section, also show the screenshot"): a press over an embedded page from
+// another site marks the frame and never reaches what is inside it; a drag draws a rectangle or a circle that is
+// kept as parts of its element and found again after a reload; every comment made gets a picture of the part of the
+// page it is on, with the layer's own boxes out of it and a card number painted over; and the picture shows under
+// the comment in the panel and in its thread on the page.
 import { sendRaw } from '@src/browser-control';
 import { commandCenterStorage } from '@src/store/command-center';
 import type { CommandCenterConnection } from '@src/store/command-center';
@@ -22,29 +29,51 @@ import { panel, scriptReplies, seedFixtureModel } from './panel-chat';
 
 const PAGE = `${FIXTURE_ORIGIN}/comments.html`;
 
-interface LayerRead {
+export interface LayerRead {
   present: boolean;
   hidden: boolean;
   bar: boolean;
   highlight: boolean;
+  /** The outline of what the next comment is on, the shape being drawn, and the saved shapes. */
+  hl: Rect | null;
+  drawing: Rect | null;
+  marks: Array<Rect & { ellipse: boolean }>;
+  /** The picker's shape buttons. */
+  tools: Array<{ label: string; x: number; y: number; pressed: boolean }>;
   pins: Array<{ n: number; x: number; y: number; cx: number; cy: number; shown: boolean; moved: boolean }>;
   card: {
     shown: boolean;
     text: string;
     field: { x: number; y: number } | null;
     buttons: Array<{ text: string; x: number; y: number }>;
+    /** The thread shows its comment's picture. */
+    picture: { x: number; y: number; width: number } | null;
   };
+  /** The picture is open large. */
+  zoom: boolean;
+}
+
+export interface Rect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 /** Runs in the page, in the extension's world: only an extension can open the layer's closed shadow root. */
-function readLayerInPage(): LayerRead {
+export function readLayerInPage(): LayerRead {
   const none: LayerRead = {
     present: false,
     hidden: false,
     bar: false,
     highlight: false,
+    hl: null,
+    drawing: null,
+    marks: [],
+    tools: [],
     pins: [],
-    card: { shown: false, text: '', field: null, buttons: [] },
+    card: { shown: false, text: '', field: null, buttons: [], picture: null },
+    zoom: false,
   };
   const host = document.querySelector('div[data-bash-ai-comments]');
   if (!host) return none;
@@ -59,13 +88,30 @@ function readLayerInPage(): LayerRead {
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
+  const rect = (el: Element | null): Rect | null => {
+    if (off || !el || !shown(el)) return null;
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  };
   const card = shadow.querySelector<HTMLElement>('.card');
   const field = card?.querySelector('textarea') ?? null;
+  const picture = card?.querySelector<HTMLCanvasElement>('canvas.shot') ?? null;
   return {
     present: true,
     hidden: off,
     bar: !off && shown(shadow.querySelector('.bar')),
     highlight: !off && shown(shadow.querySelector('.hl')),
+    hl: rect(shadow.querySelector('.hl')),
+    drawing: rect(shadow.querySelector('.draw')),
+    marks: [...shadow.querySelectorAll('.mark')].flatMap(mark => {
+      const r = rect(mark);
+      return r ? [{ ...r, ellipse: mark.classList.contains('ellipse') }] : [];
+    }),
+    tools: [...shadow.querySelectorAll('.tool')].map(tool => ({
+      label: tool.getAttribute('aria-label') ?? '',
+      ...middle(tool),
+      pressed: tool.getAttribute('aria-pressed') === 'true',
+    })),
     pins: [...shadow.querySelectorAll<HTMLElement>('.pin')].map(pin => {
       const r = pin.getBoundingClientRect();
       // A pin's point is its bottom left corner.
@@ -87,7 +133,9 @@ function readLayerInPage(): LayerRead {
         text: b.textContent ?? '',
         ...middle(b),
       })),
+      picture: picture && picture.width > 0 ? { ...middle(picture), width: picture.width } : null,
     },
+    zoom: !off && shown(shadow.querySelector('.zoom')),
   };
 }
 
@@ -126,18 +174,18 @@ function boxInPage(target: Target, bring: boolean): Box {
   };
 }
 
-async function inPage<A extends unknown[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
+export async function inPage<A extends unknown[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
   const [result] = await chrome.scripting.executeScript({ target: { tabId }, func, args } as never);
   return (result as { result: R }).result;
 }
 
 /** A value of the page's own script world. */
-async function inMain<R>(tabId: number, func: () => R): Promise<R> {
+export async function inMain<R>(tabId: number, func: () => R): Promise<R> {
   const [result] = await chrome.scripting.executeScript({ target: { tabId }, func, world: 'MAIN' });
   return result.result as R;
 }
 
-async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms = 8_000): Promise<T> {
+export async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms = 8_000): Promise<T> {
   const end = Date.now() + ms;
   let last = await read();
   while (!good(last) && Date.now() < end) {
@@ -147,7 +195,7 @@ async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms 
   return last;
 }
 
-interface Kept {
+export interface Kept {
   id: string;
   pageKey: string;
   number: number;
@@ -155,6 +203,71 @@ interface Kept {
   status: string;
   assignee: { id: string } | null;
   replies: Array<{ body: string }>;
+  anchor: {
+    tag: string;
+    at: { x: number; y: number };
+    shape?: { kind: string; x: number; y: number; w: number; h: number };
+  } | null;
+  picture: { path: string; width: number | null; height: number | null } | null;
+}
+
+/** What is painted over a card number in a picture, and the layer's own dark boxes (the bar, a thread). */
+const PAINT = { mask: [0x1f, 0x29, 0x37], box: [0x0f, 0x15, 0x38] };
+
+/** A report without its pictures, for an error's message. */
+export const withoutImages = (value: unknown): unknown =>
+  typeof value === 'string' && value.startsWith('data:image/')
+    ? undefined
+    : Array.isArray(value)
+      ? value.map(withoutImages)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withoutImages(v)]))
+        : value;
+
+/**
+ * A comment's picture as Command Center keeps it: its size, how many of its pixels have each of the colours of
+ * `PAINT` (within what JPEG does to a flat colour), and how many are the blue of the layer's outline (a thin line
+ * comes out of a JPEG paler than it went in, so: clearly more blue than red or green). `png` is the picture
+ * itself, for the report.
+ */
+export async function measurePicture(
+  base: string,
+  token: string,
+  row: Kept | undefined,
+): Promise<{
+  type: string;
+  width: number;
+  height: number;
+  mask: number;
+  blue: number;
+  box: number;
+  png: string;
+} | null> {
+  if (!row?.picture) return null;
+  const response = await fetch(`${base.replace(/\/+$/, '')}${row.picture.path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  const near = (i: number, [r, g, b]: number[], by: number) =>
+    Math.abs(data[i] - r) <= by && Math.abs(data[i + 1] - g) <= by && Math.abs(data[i + 2] - b) <= by;
+  const count = { mask: 0, blue: 0, box: 0 };
+  for (let i = 0; i < data.length; i += 4) {
+    if (near(i, PAINT.mask, 8)) count.mask++;
+    else if (near(i, PAINT.box, 8)) count.box++;
+    else if (data[i + 2] > 150 && data[i + 2] - data[i] > 60 && data[i + 2] - data[i + 1] > 40) count.blue++;
+  }
+  const size = { type: blob.type, width: bitmap.width, height: bitmap.height };
+  bitmap.close();
+  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { ...size, ...count, png: `data:image/png;base64,${btoa(binary)}` };
 }
 
 defineCheck({
@@ -182,6 +295,8 @@ defineCheck({
     await commentPagesStorage.set(null);
     await commentPinsStorage.set({ show: true });
     if (standIn) await fetch(`${base}/reset`, { method: 'POST' });
+
+    const pictureOf = (row: Kept | undefined) => measurePicture(base, token, row);
 
     /** Command Center's comments, asked as the person signed in. */
     const kept = async (): Promise<Kept[]> => {
@@ -220,6 +335,36 @@ defineCheck({
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
     };
+    /** A drag with the left button held, in steps; `during` runs before the button is let go. */
+    const drag = async (x0: number, y0: number, x1: number, y1: number, during?: () => Promise<void>) => {
+      await move(x0, y0);
+      await send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: x0,
+        y: y0,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      });
+      for (let step = 1; step <= 6; step++) {
+        await send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: x0 + ((x1 - x0) * step) / 6,
+          y: y0 + ((y1 - y0) * step) / 6,
+          button: 'left',
+          buttons: 1,
+        });
+      }
+      await during?.();
+      await send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: x1,
+        y: y1,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      });
+    };
     const wheel = (x: number, y: number, deltaY: number) =>
       send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
     const key = async (name: string, code: number, modifiers = 0) => {
@@ -256,6 +401,14 @@ defineCheck({
       return until(read, Boolean, ms);
     };
 
+    /** Whether two boxes are the same, give or take a few pixels. */
+    const sameBox = (a: Rect | null | undefined, b: Rect, by = 4) =>
+      !!a &&
+      Math.abs(a.left - b.left) <= by &&
+      Math.abs(a.top - b.top) <= by &&
+      Math.abs(a.width - b.width) <= by &&
+      Math.abs(a.height - b.height) <= by;
+
     /** Picks the target with a real click and writes a comment on it; `submit` presses the button or Ctrl+Enter. */
     const comment = async (target: Target, text: string, submit: 'button' | 'keys' = 'button'): Promise<boolean> => {
       const b = await box(target, true);
@@ -263,6 +416,11 @@ defineCheck({
       await sleep(200);
       const now = await box(target);
       await click(now.cx, now.cy);
+      return write(text, submit);
+    };
+
+    /** Writes the comment the picker just started (after a click or a drag) and sends it. */
+    const write = async (text: string, submit: 'button' | 'keys' = 'button'): Promise<boolean> => {
       const open = await until(layer, l => l.card.shown && !!l.card.field, 4_000);
       if (!open.card.field) return false;
       const count = (await kept()).length;
@@ -282,6 +440,11 @@ defineCheck({
     const GUIDE: Target = { sel: 'a.guide' };
     const FOOT: Target = { sel: '#footnote' };
     const ENTRY: Target = { sel: '#activity li', index: 9 };
+    const FRAME: Target = { sel: '#booking' };
+    /** Where the embedded page's own button is, inside the frame. */
+    const BOOK = { x: 94, y: 116 };
+    /** The rectangle drawn on the frame, in the frame's own pixels. */
+    const DRAWN = { left: 200, top: 40, width: 220, height: 120 };
     const cell = (text: string): Target => ({ sel: '#rows td', text });
     const report: Record<string, unknown> = {};
 
@@ -321,6 +484,97 @@ defineCheck({
       report.c6 = list.found && (await comment(ENTRY, 'Entry ten is wrong'));
       report.pin6 = await pinOn(6, ENTRY);
 
+      // 1b. An embedded page from another site. The pointer over it outlines the frame; a click on the button inside
+      // it is the picker's, so the embedded page never hears it, and the pin sits on that spot of the frame.
+      await box(FRAME, true);
+      await sleep(300);
+      const f = await box(FRAME);
+      const frameRect = { left: f.left, top: f.top, width: f.right - f.left, height: f.bottom - f.top };
+      await move(f.left + 300, f.top + 180);
+      report.frameOutlined = sameBox((await until(layer, l => sameBox(l.hl, frameRect), 3_000)).hl, frameRect);
+      await click(f.left + BOOK.x, f.top + BOOK.y);
+      report.cFrame = await write('The booking button is too small');
+      await sleep(400);
+      report.frameNotPressed = !(await heard()).some(line => line.startsWith('frame:'));
+      const framePin = (await until(layer, l => l.pins.some(p => p.n === 7 && p.shown), 4_000)).pins.find(
+        p => p.n === 7,
+      );
+      report.pinOnFrameSpot =
+        !!framePin && Math.abs(framePin.x - (f.left + BOOK.x)) <= 4 && Math.abs(framePin.y - (f.top + BOOK.y)) <= 4;
+
+      // 1c. A drag draws a rectangle on the frame: shown while it is drawn, kept as parts of the frame's box.
+      const drawn = {
+        left: f.left + DRAWN.left,
+        top: f.top + DRAWN.top,
+        width: DRAWN.width,
+        height: DRAWN.height,
+      };
+      await drag(drawn.left, drawn.top, drawn.left + drawn.width, drawn.top + drawn.height, async () => {
+        report.drawnWhileDragging = sameBox((await layer()).drawing, drawn);
+      });
+      report.cRect = await write('This whole area is cut off');
+      await sleep(300);
+      report.dragNotPressed = !(await heard()).some(line => line.startsWith('frame:'));
+      const rectKept = (await kept()).find(c => c.body === 'This whole area is cut off');
+      const part = rectKept?.anchor?.shape;
+      report.rectKept =
+        rectKept?.anchor?.tag === 'iframe' &&
+        part?.kind === 'rect' &&
+        Math.abs(part.x - DRAWN.left / frameRect.width) < 0.02 &&
+        Math.abs(part.y - DRAWN.top / frameRect.height) < 0.02 &&
+        Math.abs(part.w - DRAWN.width / frameRect.width) < 0.02 &&
+        Math.abs(part.h - DRAWN.height / frameRect.height) < 0.02;
+      report.rectDrawn = (
+        await until(layer, l => l.marks.some(m => !m.ellipse && sameBox(m, drawn)), 4_000)
+      ).marks.some(m => !m.ellipse && sameBox(m, drawn));
+      report.rectNumbered = (await layer()).pins.some(
+        p => p.n === 8 && p.shown && Math.abs(p.x - (drawn.left + drawn.width)) <= 6 && Math.abs(p.y - drawn.top) <= 12,
+      );
+
+      // 1d. The circle, on the page itself: around two column headings of the table.
+      const circleTool = (await layer()).tools.find(t => t.label === 'Circle');
+      if (circleTool) await click(circleTool.x, circleTool.y);
+      report.circlePicked =
+        (await until(layer, l => !!l.tools.find(t => t.label === 'Circle')?.pressed, 3_000)).tools.find(
+          t => t.label === 'Circle',
+        )?.pressed === true;
+      await box({ sel: 'thead th', index: 1 }, true);
+      await sleep(300);
+      const [leads, cost] = [await box({ sel: 'thead th', index: 1 }), await box({ sel: 'thead th', index: 2 })];
+      const oval = {
+        left: leads.left + 6,
+        top: leads.top + 4,
+        width: cost.right - leads.left - 12,
+        height: leads.bottom - leads.top - 8,
+      };
+      await drag(oval.left, oval.top, oval.left + oval.width, oval.top + oval.height);
+      report.cCircle = await write('These two columns should swap');
+      const ovalKept = (await kept()).find(c => c.body === 'These two columns should swap');
+      report.circleKept = ovalKept?.anchor?.tag === 'tr' && ovalKept.anchor.shape?.kind === 'ellipse';
+      report.circleDrawn = (
+        await until(layer, l => l.marks.some(m => m.ellipse && sameBox(m, oval)), 4_000)
+      ).marks.some(m => m.ellipse && sameBox(m, oval));
+
+      // 1e. Every comment made has a picture of the part of the page it is on: the layer's own boxes are not in it,
+      // what the comment is on is outlined, and the card number on the page is painted over.
+      const made = await until(kept, list => list.filter(c => c.picture).length >= 9, 6_000);
+      report.everyCommentHasPicture = made.length === 9 && made.every(c => c.picture);
+      const shots = {
+        save: await pictureOf(made.find(c => c.body === 'Make this button blue')),
+        foot: await pictureOf(made.find(c => c.body === 'Fix the footnote')),
+        frame: await pictureOf(made.find(c => c.body === 'The booking button is too small')),
+        rect: await pictureOf(made.find(c => c.body === 'This whole area is cut off')),
+        circle: await pictureOf(made.find(c => c.body === 'These two columns should swap')),
+      };
+      report.shots = shots;
+      const all5 = Object.values(shots);
+      report.picturesAreJpegs = all5.every(
+        p => !!p && p.type === 'image/jpeg' && p.width >= 300 && p.width <= 1_280 && p.height >= 200,
+      );
+      report.layerNotInPictures = all5.every(p => !!p && p.box < 60);
+      report.markInPictures = all5.every(p => !!p && p.blue > 400);
+      report.cardPaintedOver = (shots.save?.mask ?? 0) > 400 && (shots.foot?.mask ?? 1_000) < 40;
+
       // 2. Escape leaves the picker, and the page is itself again.
       await key('Escape', 27);
       report.escLeaves = !(await until(layer, l => !l.bar, 3_000)).bar && (await tabRecord())?.picking === false;
@@ -328,6 +582,14 @@ defineCheck({
       await sleep(200);
       await click((await box(SAVE)).cx, again.found ? (await box(SAVE)).cy : 0);
       report.pageHearsAfter = (await until(heard, h => h.includes('Save changes'), 3_000)).includes('Save changes');
+      // The embedded page takes presses again too (beside the pin that sits on its button).
+      await box(FRAME, true);
+      await sleep(300);
+      const frameNow = await box(FRAME);
+      await click(frameNow.left + 44, frameNow.top + 128);
+      report.frameHearsAfter = (await until(heard, h => h.includes('frame:Book now'), 3_000)).includes(
+        'frame:Book now',
+      );
 
       // 3. Pins follow a scroll, and one inside a scrolling box hides when its element is scrolled out of the box.
       await inMain(id, () => window.scrollTo(0, 0));
@@ -353,6 +615,26 @@ defineCheck({
         cell: await pinOn(3, cell('42')),
         guide: await pinOn(4, GUIDE),
         foot: await pinOn(5, FOOT),
+        frame: await pinOn(7, FRAME),
+        // The shapes are found again where they were drawn: on the frame, and around the two headings.
+        rect: await (async () => {
+          await box(FRAME, true);
+          await sleep(300);
+          const now = await box(FRAME);
+          const want = { ...DRAWN, left: now.left + DRAWN.left, top: now.top + DRAWN.top };
+          return (await until(layer, l => l.marks.some(m => !m.ellipse && sameBox(m, want)), 5_000)).marks.some(
+            m => !m.ellipse && sameBox(m, want),
+          );
+        })(),
+        circle: await (async () => {
+          await box({ sel: 'thead th', index: 1 }, true);
+          await sleep(300);
+          const now = await box({ sel: 'thead th', index: 1 });
+          const want = { ...oval, left: now.left + 6, top: now.top + 4 };
+          return (await until(layer, l => l.marks.some(m => m.ellipse && sameBox(m, want)), 5_000)).marks.some(
+            m => m.ellipse && sameBox(m, want),
+          );
+        })(),
       };
       report.reloadOk = Object.values(report.afterReload as Record<string, boolean>).every(Boolean);
       // The box's own scroll started over, so its entry is out of sight, and so is its pin.
@@ -393,9 +675,20 @@ defineCheck({
       await click(two.cx, two.cy);
       const thread = await until(layer, l => l.card.shown && l.card.text.includes('This should say Rename'), 4_000);
       report.threadOpens = thread.card.shown && thread.card.text.includes('Casey Check');
+      // The thread shows the comment's picture under its words; a press opens it large, and a press closes it.
+      const withPicture = await until(layer, l => !!l.card.picture, 6_000);
+      report.threadShowsPicture = (withPicture.card.picture?.width ?? 0) >= 300;
+      if (withPicture.card.picture) await click(withPicture.card.picture.x, withPicture.card.picture.y);
+      report.pictureOpensLarge = (await until(layer, l => l.zoom, 3_000)).zoom;
+      await click(20, 20);
+      report.pictureCloses = !(await until(layer, l => !l.zoom, 3_000)).zoom;
       // What a person sees now: the page with its pins and the open thread.
       const shot = await send('Page.captureScreenshot', { format: 'png' }).catch(() => null);
       report.image = shot ? `data:image/png;base64,${(shot as { data: string }).data}` : null;
+      // Back in the reply box, as a person would be after looking at the picture.
+      const replyBox = (await layer()).card.field;
+      if (replyBox) await click(replyBox.x, replyBox.y);
+      await sleep(150);
       await send('Input.insertText', { text: 'On it' });
       const reply = (await layer()).card.buttons.find(b => b.text === 'Reply');
       if (reply) await click(reply.x, reply.y);
@@ -418,8 +711,33 @@ defineCheck({
           c => c.body === 'This should say Rename',
         )?.status === 'done';
       report.donePinGone = !(await until(layer, l => !l.pins.some(p => p.n === 2), 3_000)).pins.some(p => p.n === 2);
-      const counts = await until(body, b => b.includes('Open 5') && b.includes('Done 1'), 5_000);
-      report.panelCounts = counts.includes('Open 5') && counts.includes('Done 1');
+      const counts = await until(body, b => b.includes('Open 8') && b.includes('Done 1'), 5_000);
+      report.panelCounts = counts.includes('Open 8') && counts.includes('Done 1');
+      // The checklist shows each comment's picture under it, and a press opens it large.
+      const rowPicture = 'Screenshot of comment 1';
+      report.panelShowsPicture = (
+        await until(
+          async () => (await panel(id, 'read')).buttons ?? [],
+          b => b.includes(rowPicture),
+          8_000,
+        )
+      ).includes(rowPicture);
+      await panel(id, 'press', { label: rowPicture });
+      report.panelPictureOpens = (
+        await until(
+          async () => (await panel(id, 'read')).dialog,
+          d => d.includes(rowPicture),
+          3_000,
+        )
+      ).includes(rowPicture);
+      await panel(id, 'key', { key: 'Escape' });
+      report.panelPictureCloses = !(
+        await until(
+          async () => (await panel(id, 'read')).dialog,
+          d => !d.includes(rowPicture),
+          3_000,
+        )
+      ).includes(rowPicture);
 
       // 7. Another view of the same app, under a hash route, is another page with its own pins.
       await press({ sel: '#route' });
@@ -539,17 +857,15 @@ defineCheck({
       );
       report.backAfterRun = after.status === 'Done' && !after.hidden;
 
-      const skip = new Set(['afterReload', 'share', 'pictures', 'image', 'scrollTrace', 'link']);
+      const skip = new Set(['afterReload', 'share', 'pictures', 'image', 'scrollTrace', 'link', 'shots']);
       const failed = Object.entries(report).filter(([name, value]) => !skip.has(name) && value !== true);
       if (failed.length)
-        throw new Error(
-          `failed: ${failed.map(([name]) => name).join(', ')} ${JSON.stringify({ ...report, image: undefined })}`,
-        );
+        throw new Error(`failed: ${failed.map(([name]) => name).join(', ')} ${JSON.stringify(withoutImages(report))}`);
       return report;
     } catch (error) {
       // What was proved before it stopped says where it stopped.
       if (error instanceof Error && !error.message.startsWith('failed:')) {
-        error.message = `${error.message} after ${JSON.stringify({ ...report, image: undefined })}`;
+        error.message = `${error.message} after ${JSON.stringify(withoutImages(report))}`;
       }
       throw error;
     } finally {

@@ -9,8 +9,11 @@
 //   the same page gets the new list.
 // - While a run of the agent works in a tab the layer is hidden there: a pin must never take the agent's click, and
 //   the model's view of the page must not hold the pins.
-// - A share link's pictures are taken here (`capture`): each screen of a page with the shared pins on it, the one way
-//   a picture of a page is ever kept, and only when the person makes a link.
+// - A comment's own picture is taken here when the comment is made (`shoot`): the part of the screen the comment is
+//   on, cut from a capture of the tab, with the boxes the layer names (card numbers, codes) painted over. It is kept
+//   in Command Center with the comment, and shown under it in the checklist and in the thread on the page.
+// - A share link's pictures are taken here (`capture`): each screen of a page with the shared pins on it, and only
+//   when the person makes a link.
 import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
 import { setLanguage, t } from '@src/ui/i18n';
 import {
@@ -21,11 +24,14 @@ import {
   createComment,
   pageKeyOf,
   readCommentPages,
+  readCommentPicture,
   readPageComments,
   removeComment,
   replyToComment,
+  saveCommentPicture,
   updateComment,
 } from '@src/store/page-comments';
+import { cropPlan } from '@src/store/pin-anchor';
 import type {
   CommentTab,
   CommentTabs,
@@ -36,6 +42,7 @@ import type {
   PageComment,
   SharePicture,
 } from '@src/store/page-comments';
+import type { Box } from '@src/store/pin-anchor';
 import type { RunStatus } from '@src/store/types';
 import type { LayerLabels } from '@src/ui/comment-layer';
 
@@ -64,6 +71,20 @@ export const PICTURES_PER_PAGE = 12;
 export const PICTURES_IN_ALL = 24;
 const PICTURE_WIDTH = 1_600;
 const PICTURE_BYTES = 1_400_000;
+/** A comment's own picture (a part of one screen): at most this wide and this heavy. */
+const SHOT_WIDTH = 1_280;
+const SHOT_BYTES = 500_000;
+/** A picture just taken waits this long for its comment; a picture read for a thread is kept this long, this many. */
+const SHOT_KEPT_MS = 3 * 60_000;
+const PICTURE_KEPT_MS = 10 * 60_000;
+const PICTURES_KEPT = 24;
+
+/** A picture as the worker holds it. */
+interface Picture {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -102,6 +123,12 @@ export class PageComments {
   #asked = new Map<number, string>();
   #visited = new Map<number, number>();
   #labels: { language: string; labels: LayerLabels } | null = null;
+  /** When the visible tab was last captured: Chrome allows two a second. */
+  #captured = 0;
+  /** Pictures taken for a comment being written, by token, until the comment is made. */
+  #shots = new Map<string, Picture & { tabId: number; at: number }>();
+  /** Comments' pictures read for a thread on a page. */
+  #pictures = new Map<string, { dataUrl: string | null; at: number }>();
 
   constructor(private readonly ports: CommentPorts) {}
 
@@ -196,6 +223,9 @@ export class PageComments {
       stop: t('comments.layer.stop'),
       moved: t('comments.layer.moved'),
       failed: t('comments.layer.failed'),
+      rectangle: t('comments.layer.rectangle'),
+      circle: t('comments.layer.circle'),
+      picture: t('comments.layer.picture'),
     };
     this.#labels = { language, labels };
     return labels;
@@ -351,23 +381,88 @@ export class PageComments {
       await this.#setTab(tabId, before => (before ? { ...before, picking: message.on } : before));
       return {};
     }
+    if (message.op === 'shoot') return { shot: await this.#shoot(tabId, message.region, message.masks, message.view) };
+    if (message.op === 'picture') return { picture: await this.#pictureOf(message.id) };
     let url = tabUrl;
     if (message.op === 'create') {
       url = message.pageUrl;
-      await createComment({
+      const made = await createComment({
         pageUrl: message.pageUrl,
         pageTitle: message.pageTitle,
         anchor: message.anchor,
         excerpt: message.excerpt,
         body: message.body,
       });
+      const shot = message.shot ? this.#shots.get(message.shot) : undefined;
+      if (message.shot) this.#shots.delete(message.shot);
+      if (shot && shot.tabId === tabId) {
+        // The comment is kept whether or not its picture is.
+        await saveCommentPicture(made.id, shot).catch(error =>
+          console.warn('[comments] a picture was not kept', error),
+        );
+      }
     } else if (message.op === 'reply') await replyToComment(message.id, message.body);
     else if (message.op === 'status') await updateComment(message.id, { status: message.status });
     else if (message.op === 'edit') await updateComment(message.id, { body: message.body });
     else if (message.op === 'reanchor') {
       await updateComment(message.id, { anchor: message.anchor, excerpt: message.excerpt });
-    } else await removeComment(message.id);
+    } else {
+      await removeComment(message.id);
+      this.#pictures.delete(message.id);
+    }
     return { comments: await this.#afterChange(tabId, url) };
+  }
+
+  /** One capture of a window's visible tab, never sooner after the last than Chrome allows. Null when it refused. */
+  async #screen(windowId: number, quality: number): Promise<string | null> {
+    await sleep(Math.max(0, this.#captured + CAPTURE_GAP_MS - Date.now()));
+    this.#captured = Date.now();
+    try {
+      return await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality });
+    } catch (error) {
+      console.warn('[comments] the screen was not captured', error);
+      return null;
+    }
+  }
+
+  /**
+   * The picture for a comment being written: `region` of the tab as it is on screen now, with `masks` painted over.
+   * Kept here under a token until the comment is made (the page never holds the picture). Null when there is none:
+   * the tab is not the one on screen, a run of the agent works in it, or the browser refused the capture.
+   */
+  async #shoot(tabId: number, region: Box, masks: Box[], view: { w: number; h: number }): Promise<string | null> {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab?.active || (await this.#hiddenFor(tabId))) return null;
+    const screen = await this.#screen(tab.windowId, 90);
+    // The tab on screen must still be this one: a capture is of whatever the window shows.
+    if (!screen || !(await chrome.tabs.get(tabId).catch(() => null))?.active) return null;
+    const picture = await shrink(screen, { region, masks, view }, { width: SHOT_WIDTH, bytes: SHOT_BYTES });
+    if (!picture) return null;
+    const now = Date.now();
+    for (const [token, shot] of this.#shots) if (now - shot.at > SHOT_KEPT_MS) this.#shots.delete(token);
+    const token = crypto.randomUUID();
+    this.#shots.set(token, { ...picture, tabId, at: now });
+    return token;
+  }
+
+  /** A comment's picture as a data URL, for its thread on the page; null when it has none or it could not be read. */
+  async #pictureOf(id: string): Promise<string | null> {
+    const now = Date.now();
+    const known = this.#pictures.get(id);
+    if (known && now - known.at < PICTURE_KEPT_MS) return known.dataUrl;
+    let dataUrl: string | null = null;
+    try {
+      const blob = await readCommentPicture(id);
+      if (blob) dataUrl = toDataUrl(new Uint8Array(await blob.arrayBuffer()), blob.type);
+    } catch {
+      // Not read this time: asked again the next time the thread opens.
+      return null;
+    }
+    this.#pictures.set(id, { dataUrl, at: now });
+    for (const key of [...this.#pictures.keys()].slice(0, Math.max(0, this.#pictures.size - PICTURES_KEPT))) {
+      this.#pictures.delete(key);
+    }
+    return dataUrl;
   }
 
   /** After a change: the page list and every view are brought up to date; answers the page's comments now. */
@@ -468,7 +563,6 @@ export class PageComments {
     const pictures: SharePicture[] = [];
     /** Pins that are in no picture: their element is not on the page now, or the page did not open. */
     const missing: Array<{ pageKey: string; numbers: number[] }> = [];
-    let last = 0;
     for (const group of capturePlan(picked, pageKeyOf(home.url))) {
       if (pictures.length >= PICTURES_IN_ALL) {
         missing.push({ pageKey: group[0].pageKey, numbers: group.map(c => c.number) });
@@ -510,17 +604,21 @@ export class PageComments {
         const shown = new Set<number>();
         try {
           for (let taken = 0; taken < PICTURES_PER_PAGE && pictures.length < PICTURES_IN_ALL; taken++) {
-            const next = await this.#tell<{ ok?: boolean; numbers?: number[]; more?: boolean }>(target, {
-              type: 'kai-comments-tab',
-              op: 'capture-next',
-            });
+            const next = await this.#tell<{
+              ok?: boolean;
+              numbers?: number[];
+              more?: boolean;
+              masks?: Box[];
+              view?: { w: number; h: number };
+            }>(target, { type: 'kai-comments-tab', op: 'capture-next' });
             if (!next?.ok) break;
             const numbers = (next.numbers ?? []).filter(n => !shown.has(n));
             if (numbers.length) {
-              await sleep(Math.max(120, last + CAPTURE_GAP_MS - Date.now()));
-              last = Date.now();
-              const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 82 });
-              const picture = await shrink(shot);
+              await sleep(120);
+              const shot = await this.#screen(windowId, 82);
+              if (!shot) throw new Error('not captured');
+              // What the layer says must not be shown (card numbers, codes) is painted over.
+              const picture = await shrink(shot, next.view ? { masks: next.masks ?? [], view: next.view } : undefined);
               if (picture) {
                 pictures.push({ pageUrl, numbers, ...picture });
                 numbers.forEach(n => shown.add(n));
@@ -549,32 +647,55 @@ export class PageComments {
   }
 }
 
+function toDataUrl(bytes: Uint8Array, type: string): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${type};base64,${btoa(binary)}`;
+}
+
+/** What is painted over a hidden box: flat, so nothing under it can be made out. */
+const MASK_COLOUR = '#1F2937';
+
 /**
- * A capture made small enough to keep: at most PICTURE_WIDTH wide (a Retina capture is twice the page's width) and
- * under PICTURE_BYTES, as a JPEG. Null when the worker cannot draw.
+ * A capture made small enough to keep, as a JPEG: at most `limits.width` wide (a Retina capture is twice the page's
+ * width) and under `limits.bytes`. With `paint`, only `region` of the screen is kept (all of it when there is none)
+ * and `masks` are painted over; both are in the page's own pixels, on a screen `view` wide. Null when the worker
+ * cannot draw, or the region is not in the capture.
  */
-export async function shrink(dataUrl: string): Promise<{ dataUrl: string; width: number; height: number } | null> {
+export async function shrink(
+  dataUrl: string,
+  paint?: { region?: Box; masks: Box[]; view: { w: number; h: number } },
+  limits: { width: number; bytes: number } = { width: PICTURE_WIDTH, bytes: PICTURE_BYTES },
+): Promise<Picture | null> {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
   try {
     const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-    let best: { dataUrl: string; width: number; height: number } | null = null;
-    for (const [maxWidth, quality] of [
-      [PICTURE_WIDTH, 0.8],
-      [PICTURE_WIDTH, 0.6],
-      [1_200, 0.6],
-      [900, 0.5],
+    const capture = { w: bitmap.width, h: bitmap.height };
+    let best: Picture | null = null;
+    for (const [part, quality] of [
+      [1, 0.8],
+      [1, 0.6],
+      [0.75, 0.6],
+      [0.5625, 0.5],
     ]) {
-      const scale = Math.min(1, maxWidth / bitmap.width);
-      const width = Math.max(1, Math.round(bitmap.width * scale));
-      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const plan = cropPlan(
+        capture,
+        paint?.view ?? capture,
+        Math.round(limits.width * part),
+        paint?.region ?? null,
+        paint?.masks ?? [],
+      );
+      if (!plan) break;
+      const { source, width, height } = plan;
       const canvas = new OffscreenCanvas(width, height);
-      canvas.getContext('2d')!.drawImage(bitmap, 0, 0, width, height);
+      const context = canvas.getContext('2d')!;
+      context.drawImage(bitmap, source.x, source.y, source.w, source.h, 0, 0, width, height);
+      context.fillStyle = MASK_COLOUR;
+      for (const mask of plan.masks) context.fillRect(mask.x, mask.y, mask.w, mask.h);
       const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      best = { dataUrl: `data:image/jpeg;base64,${btoa(binary)}`, width, height };
-      if (bytes.length <= PICTURE_BYTES) break;
+      best = { dataUrl: toDataUrl(bytes, 'image/jpeg'), width, height };
+      if (bytes.length <= limits.bytes) break;
     }
     bitmap.close();
     return best;

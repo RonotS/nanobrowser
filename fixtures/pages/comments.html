@@ -49,7 +49,9 @@
   <body>
     <!-- The page comments check (src/background/checks/page-comments.ts) pins comments on this page, then changes it
          the way real pages change: re-sorted rows, redrawn nodes, a number that moved on, a label renamed, an
-         element taken away, a view of the same app under a hash route. Made-up names and numbers. -->
+         element taken away, a view of the same app under a hash route. It also embeds a page from another site (a
+         frame the layer cannot see into) and shows a card number (the test number every card processor documents),
+         which a comment's picture must paint over. Made-up names and numbers. -->
     <main id="report">
       <h1>Weekly report</h1>
       <p id="intro">Numbers for the week. <a class="guide" href="/c-text.html">Read the guide</a></p>
@@ -57,6 +59,7 @@
       <div class="card">
         <h2>Billing</h2>
         <p>Plan: Team</p>
+        <p id="card-line">Card on file: 4242 4242 4242 4242</p>
         <button type="button" class="save">Save changes</button>
         <button type="button" class="edit">Edit</button>
       </div>
@@ -89,6 +92,14 @@
       <h2>Activity</h2>
       <ul class="scroller" id="activity"></ul>
 
+      <h2>Booking</h2>
+      <iframe
+        id="booking"
+        title="Booking form"
+        src="http://127.0.0.1:8787/comments-frame.html"
+        width="560"
+        height="220"></iframe>
+
       <div class="spacer"></div>
       <h2>Notes</h2>
       <p id="footnote">The last paragraph of the page.</p>
@@ -107,6 +118,10 @@
       document.addEventListener('click', event => {
         const el = event.target.closest('button, a');
         if (el) window.heard.push(el.textContent.trim());
+      });
+      // What the embedded page heard: it says so itself, being from another site.
+      addEventListener('message', event => {
+        if (typeof event.data?.framePressed === 'string') window.heard.push(`frame:${event.data.framePressed}`);
       });
 
       let rows = [
