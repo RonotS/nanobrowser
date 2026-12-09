@@ -249,6 +249,12 @@ export function startCommentLayer(): void {
   let swallowUntil = 0;
   /** The worker is taking a comment's picture: the layer shows only the mark. */
   let shooting = false;
+  /**
+   * A comment is on its way to Command Center (its picture, then the comment itself: about a second on a real
+   * connection). A press on the page meanwhile is still the layer's, and starts nothing: the box of a comment started
+   * then would close under the person's hands when this one is kept.
+   */
+  let sending = false;
   /** Comments' pictures, read once for a thread. */
   const pictures = new Map<string, { bitmap: ImageBitmap | null }>();
   let zoomId: string | null = null;
@@ -886,6 +892,7 @@ export function startCommentLayer(): void {
     const pageUrl = location.href;
     // The picture first, of the page as the comment found it; then the comment, which takes the picture with it.
     busy = true;
+    sending = true;
     lastError = '';
     renderCard();
     void shoot()
@@ -893,13 +900,17 @@ export function startCommentLayer(): void {
       .then(shot => {
         busy = false;
         if (stopped) return;
-        void change(
+        return change(
           { type: 'kai-comments-page', op: 'create', pageUrl, pageTitle: document.title, anchor, excerpt, body, shot },
           () => {
             draft = null;
             draftText = '';
           },
         );
+      })
+      .catch(() => undefined)
+      .then(() => {
+        sending = false;
       });
   }
 
@@ -1046,9 +1057,14 @@ export function startCommentLayer(): void {
    */
   function onPress(event: Event): void {
     const target = event.target;
-    if (!picking || hidden || only || shooting || !(target instanceof Element) || isOurs(target)) return;
+    if (!picking || hidden || only || !(target instanceof Element) || isOurs(target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    // While a comment is being kept the press is taken from the page all the same, and nothing starts.
+    if (shooting || sending) {
+      drag = null;
+      return;
+    }
     const mouse = event as MouseEvent;
     if (event.type === 'pointerdown') {
       // A finger scrolls the page; a mouse or a pen may draw.

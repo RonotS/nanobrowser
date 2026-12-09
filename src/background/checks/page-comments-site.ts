@@ -13,7 +13,8 @@
 //
 // `commandCenter` and `accessToken` are as in the page-comments check: the fixture server's stand-in by default.
 // `wait` is how long the page gets to draw after it loads (5 s by default), `frame` picks the frame by its number
-// when the page has several, and `width` / `height` size the window.
+// when the page has several, `width` / `height` size the window, and `scroll` scrolls the page down by that many
+// pixels first (for a frame that is further down).
 import { sendRaw } from '@src/browser-control';
 import { commandCenterStorage } from '@src/store/command-center';
 import type { CommandCenterConnection } from '@src/store/command-center';
@@ -87,6 +88,11 @@ function findTargetsInPage(): Found {
     return [{ left: r.left, top: r.top, width: r.width, height: r.height, from, title: frame.title }];
   });
   return { view, element, frames, allFrames: all.length };
+}
+
+/** Runs in the page: scrolls it down by so many pixels, to bring a frame further down onto the screen. */
+function scrollPageTo(top: number): void {
+  window.scrollTo(0, top);
 }
 
 /** Runs in the page: whether the layer's own look reached it (a site's rules about styles could keep it out). */
@@ -228,7 +234,11 @@ defineCheck({
       const button = (await layer()).card.buttons.find(x => x.text === 'Comment');
       if (!button) return false;
       await click(button.x, button.y);
-      return (await until(kept, list => list.length === count + 1, 10_000)).length === count + 1;
+      const made = (await until(kept, list => list.length === count + 1, 10_000)).length === count + 1;
+      // On a real connection the layer is a moment behind Command Center (the picture goes up after the comment):
+      // the next step starts once the comment's box has closed, as a person's would.
+      await until(layer, l => !l.card.shown, 8_000);
+      return made;
     };
 
     const report: Record<string, unknown> = {};
@@ -236,9 +246,18 @@ defineCheck({
       const landed = await address();
       report.page = pageKeyOf(landed);
       report.title = (await chrome.tabs.get(id)).title;
+      if (typeof args.scroll === 'number') {
+        await inPage(id, scrollPageTo, [args.scroll]);
+        await sleep(400);
+      }
       const found = await inPage(id, findTargetsInPage, []);
       const frame = found.frames[typeof args.frame === 'number' ? args.frame : 0] ?? null;
-      report.found = { element: found.element?.what ?? null, frames: found.frames.length, allFrames: found.allFrames };
+      report.found = {
+        element: found.element?.what ?? null,
+        frames: found.frames.length,
+        allFrames: found.allFrames,
+        view: found.view,
+      };
       report.frame = frame && { from: frame.from, title: frame.title, width: frame.width, height: frame.height };
       if (!found.element && !frame) throw new Error('nothing to point at on this page as it is on screen');
       const tabsBefore = await tabs();
@@ -275,6 +294,39 @@ defineCheck({
         report.rectDrawn = (
           await until(layer, l => l.marks.some(m => !m.ellipse && sameBox(m, around)), 5_000)
         ).marks.some(m => !m.ellipse && sameBox(m, around));
+      }
+
+      // 2b. A press while a comment is being kept starts nothing (found on the live Command Center, 2026-12-08: a
+      // comment takes about a second to be kept there, and a shape drawn in that second opened a box that closed by
+      // itself when the first comment landed). The stand-in is made as slow as a real connection for this one.
+      if (standIn && found.element) {
+        const el = found.element;
+        await fetch(`${base}/slow`, { method: 'POST', body: JSON.stringify({ ms: 1_500 }) });
+        const count = (await kept()).length;
+        await click(el.left + el.width / 2, el.top + el.height / 2);
+        const open = await until(layer, l => l.card.shown && !!l.card.field, 5_000);
+        if (open.card.field) {
+          await click(open.card.field.x, open.card.field.y);
+          await send('Input.insertText', { text: 'Check: kept slowly' });
+          await sleep(150);
+          const button = (await layer()).card.buttons.find(x => x.text === 'Comment');
+          if (button) await click(button.x, button.y);
+          // Past the picture, inside the wait for Command Center.
+          await sleep(700);
+          const notYet = (await kept()).length === count;
+          const top = Math.min(el.top + el.height + 40, found.view.h - 150);
+          await drag({ left: Math.max(24, el.left), top, width: 140, height: 70 });
+          const during = await layer();
+          report.pressWhileKeeping = {
+            stillKeeping: notYet,
+            startedAShape: !!during.drawing,
+            boxOpen: during.card.shown,
+          };
+          report.pressWhileKeepingStartsNothing = notYet && !during.drawing && during.card.shown;
+          report.slowCommentKept = (await until(kept, list => list.length === count + 1, 10_000)).length === count + 1;
+          report.boxClosedWhenKept = !(await until(layer, l => !l.card.shown, 8_000)).card.shown;
+        }
+        await fetch(`${base}/slow`, { method: 'POST', body: JSON.stringify({ ms: 0 }) });
       }
 
       // 3. The embedded frame: outlined under the pointer, a pin where it was pressed, and a circle drawn on it.
@@ -324,9 +376,13 @@ defineCheck({
         },
         png: pictures[i]?.png,
       }));
-      const made = [report.pinMade, report.rectMade, report.framePinMade, report.frameCircleMade].filter(
-        Boolean,
-      ).length;
+      const made = [
+        report.pinMade,
+        report.rectMade,
+        report.slowCommentKept,
+        report.framePinMade,
+        report.frameCircleMade,
+      ].filter(Boolean).length;
       report.everyCommentKept = rows.length === made && made > 0;
       // Whether the layer's own boxes are out of a picture is told by their colour on the fixture's white page; a
       // real page may have that colour itself, so here the pictures are in the report to be looked at.
@@ -359,6 +415,7 @@ defineCheck({
         'found',
         'frame',
         'look',
+        'pressWhileKeeping',
         'image',
         'kept',
         'afterReload',
