@@ -13,7 +13,11 @@
 // - Every signed-in teammate who opens the page sees its pins. Which pages have open comments is a short list read
 //   from Command Center (`commentPagesStorage`); a page's comments are asked for only when the person is on one of
 //   those pages, so the addresses a person browses never leave the browser.
-// - The checklist in the side panel (Comments on the rail): what a person made and what was sent to them.
+// - The checklist in the side panel (Comments on the rail): what was sent to a person, what they made or sent on, and
+//   everyone's for a role that sees all, by teammate. A comment is for one teammate at a time (Aaron 2026-12-09: "how
+//   will I receive the comments from Bashir or from anyone else who wants to send an issue? … it should also be
+//   assigned to other people"): picked in the comment's own box on the page, changed in its thread by anyone, and the
+//   teammate is told on Discord. The Comments icon on the rail gets a dot when something new was sent to the person.
 // - A share link for someone outside the team: pictures of each page with the pins numbered, taken by this browser
 //   when the link is made, and the comments with their own pictures.
 import { CommandCenterError, commandCenterFetch, freshConnection } from './command-center';
@@ -39,9 +43,13 @@ export interface PageComment {
   author: { id: string; name: string };
   mine: boolean;
   assignee: { id: string; name: string } | null;
+  /** Who sent it to whoever has it now, and when. */
   sentBy: string | null;
   sentAt: string | null;
+  /** It is sent to this person. */
   forMe: boolean;
+  /** This person sent it to whoever has it now (absent from a Command Center from before). */
+  sentByMe?: boolean;
   doneBy: string | null;
   doneAt: string | null;
   createdAt: string;
@@ -118,12 +126,33 @@ export function pageKeyOf(url: string | undefined | null): string | null {
 export interface CommentPages {
   at: number;
   pages: Record<string, number>;
+  /**
+   * The open comments sent to this person: how many, and when the newest was sent to them by someone else (Command
+   * Center's time). Absent from a Command Center from before.
+   */
+  forMe?: { open: number; latest: string | null };
 }
 
 export const commentPagesStorage = createStorage<CommentPages | null>('kai.commentPages', null, { liveUpdate: true });
 
 /** The list of pages is read again when it is older than this. */
 export const COMMENT_PAGES_MS = 5 * 60_000;
+
+/** The newest "sent to me" the person has seen in the Comments view (Command Center's time): older ones get no dot. */
+export const commentsSeenStorage = createStorage<{ forMe: string | null }>(
+  'kai.commentsSeen',
+  { forMe: null },
+  { liveUpdate: true },
+);
+
+/** Whether something was sent to the person since they last looked at For me. */
+export function newForMe(pages: CommentPages | null, seen: string | null): boolean {
+  const latest = pages?.forMe?.latest;
+  return Boolean(latest && pages?.forMe?.open && (!seen || latest > seen));
+}
+
+/** Who the person last made a comment for on a page: the next comment's box starts on them. Null is no one. */
+export const commentsForStorage = createStorage<{ to: string | null }>('kai.commentsFor', { to: null });
 
 /** Whether pins are drawn on pages at all (the eye in the Comments view). */
 export const commentPinsStorage = createStorage<{ show: boolean }>(
@@ -220,7 +249,13 @@ export type CommentsPageMessage =
       body: string;
       /** The picture taken for it a moment before (`shoot`), by its token. */
       shot?: string | null;
+      /** The teammate it is for (their id); none when it is for no one. */
+      to?: string | null;
     }
+  /** The teammates a comment can be for, and who the last one was for. Answers `{ people, to }`. */
+  | { type: 'kai-comments-page'; op: 'people' }
+  /** Who a comment is for now: a teammate's id, or null for no one. */
+  | { type: 'kai-comments-page'; op: 'assign'; id: string; to: string | null }
   | {
       /**
        * Take the comment's picture now: the layer has hidden itself but the mark. `region` is the part of the screen
@@ -274,7 +309,10 @@ export async function readPageComments(url: string, signal?: AbortSignal): Promi
   return (await comments<{ comments: PageComment[] }>(`?page=${encodeURIComponent(url)}`, { signal })).comments;
 }
 
-/** The checklist: what this person made and what was sent to them, or everyone's for a role that sees all. */
+/**
+ * The checklist: what this person made, sent on, or was sent ('mine'), or everyone's for a role that sees all. A
+ * Command Center from before gives under 'mine' only what they made and what was sent to them.
+ */
 export async function readChecklist(
   scope: 'mine' | 'all',
   signal?: AbortSignal,
@@ -285,10 +323,26 @@ export async function readChecklist(
 
 /** The pages with an open comment, kept for `COMMENT_PAGES_MS`. */
 export async function readCommentPages(): Promise<CommentPages> {
-  const { pages } = await comments<{ pages: Array<{ key: string; open: number }> }>('/pages');
+  const { pages, forMe } = await comments<{
+    pages: Array<{ key: string; open: number }>;
+    forMe?: { open?: unknown; latest?: unknown };
+  }>('/pages');
   const next: CommentPages = { at: Date.now(), pages: Object.fromEntries(pages.map(p => [p.key, p.open])) };
+  if (forMe && typeof forMe.open === 'number') {
+    next.forMe = { open: forMe.open, latest: typeof forMe.latest === 'string' ? forMe.latest : null };
+  }
   await commentPagesStorage.set(next);
   return next;
+}
+
+/**
+ * The page list when the copy kept is older than `COMMENT_PAGES_MS`, else the copy: for an open panel, whose rail dot
+ * says when something was sent to the person even while they stay on one page.
+ */
+export async function freshCommentPages(): Promise<CommentPages | null> {
+  const stored = await commentPagesStorage.get();
+  if (stored && Date.now() - stored.at < COMMENT_PAGES_MS) return stored;
+  return readCommentPages();
 }
 
 export async function createComment(input: {
@@ -297,13 +351,16 @@ export async function createComment(input: {
   anchor: PinAnchor;
   excerpt: string;
   body: string;
+  /** The teammate it is for: Command Center tells them on Discord. */
+  to?: string;
 }): Promise<PageComment> {
   return (await comments<{ comment: PageComment }>('', post(input))).comment;
 }
 
+/** A change to a comment. `to`: who it is for now (a teammate's id, told on Discord), or null for no one. */
 export async function updateComment(
   id: string,
-  change: { status?: 'open' | 'done'; body?: string; anchor?: PinAnchor; excerpt?: string },
+  change: { status?: 'open' | 'done'; body?: string; anchor?: PinAnchor; excerpt?: string; to?: string | null },
 ): Promise<PageComment> {
   return (await comments<{ comment: PageComment }>(`/${encodeURIComponent(id)}`, post(change, 'PATCH'))).comment;
 }
@@ -322,7 +379,7 @@ export interface CommentPerson {
   me: boolean;
 }
 
-/** The active team, for "Send to". */
+/** The active team, for "Send to" and who a comment is for. */
 export async function readCommentPeople(signal?: AbortSignal): Promise<CommentPerson[]> {
   return (await comments<{ people: CommentPerson[] }>('/people', { signal })).people;
 }

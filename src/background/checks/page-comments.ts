@@ -17,10 +17,22 @@
 // kept as parts of its element and found again after a reload; every comment made gets a picture of the part of the
 // page it is on, with the layer's own boxes out of it and a card number painted over; and the picture shows under
 // the comment in the panel and in its thread on the page.
+//
+// Who a comment is for (Aaron 2026-12-09: "how will I receive the comments from Bashir or from anyone else who wants to
+// send an issue?"): the box of a new comment picks a teammate, and the next box starts on that pick; a thread changes
+// it or clears it; a comment a teammate sends to the person is an amber pin, puts a dot on the rail's Comments icon,
+// and the view opens on For me, which takes the dot away; From me lists by the teammate each comment is for.
 import { sendRaw } from '@src/browser-control';
 import { commandCenterStorage } from '@src/store/command-center';
 import type { CommandCenterConnection } from '@src/store/command-center';
-import { commentPagesStorage, commentPinsStorage, commentTabsStorage, pageKeyOf } from '@src/store/page-comments';
+import {
+  commentPagesStorage,
+  commentPinsStorage,
+  commentTabsStorage,
+  commentsForStorage,
+  commentsSeenStorage,
+  pageKeyOf,
+} from '@src/store/page-comments';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { call } from '../rpc';
 import { defineCheck } from './registry';
@@ -40,12 +52,24 @@ export interface LayerRead {
   marks: Array<Rect & { ellipse: boolean }>;
   /** The picker's shape buttons. */
   tools: Array<{ label: string; x: number; y: number; pressed: boolean }>;
-  pins: Array<{ n: number; x: number; y: number; cx: number; cy: number; shown: boolean; moved: boolean }>;
+  pins: Array<{
+    n: number;
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+    shown: boolean;
+    moved: boolean;
+    /** Amber: sent to the person. */
+    forMe: boolean;
+  }>;
   card: {
     shown: boolean;
     text: string;
     field: { x: number; y: number } | null;
     buttons: Array<{ text: string; x: number; y: number }>;
+    /** Who the comment is for, as its "For" list shows it; null when the list is not drawn. */
+    forWho: string | null;
     /** The thread shows its comment's picture. */
     picture: { x: number; y: number; width: number } | null;
   };
@@ -72,7 +96,7 @@ export function readLayerInPage(): LayerRead {
     marks: [],
     tools: [],
     pins: [],
-    card: { shown: false, text: '', field: null, buttons: [], picture: null },
+    card: { shown: false, text: '', field: null, buttons: [], forWho: null, picture: null },
     zoom: false,
   };
   const host = document.querySelector('div[data-bash-ai-comments]');
@@ -96,6 +120,7 @@ export function readLayerInPage(): LayerRead {
   const card = shadow.querySelector<HTMLElement>('.card');
   const field = card?.querySelector('textarea') ?? null;
   const picture = card?.querySelector<HTMLCanvasElement>('canvas.shot') ?? null;
+  const forWho = card?.querySelector<HTMLSelectElement>('select.who-for') ?? null;
   return {
     present: true,
     hidden: off,
@@ -123,6 +148,7 @@ export function readLayerInPage(): LayerRead {
         cy: r.top + r.height / 2,
         shown: !off && shown(pin),
         moved: pin.classList.contains('moved'),
+        forMe: pin.classList.contains('forme'),
       };
     }),
     card: {
@@ -133,10 +159,29 @@ export function readLayerInPage(): LayerRead {
         text: b.textContent ?? '',
         ...middle(b),
       })),
+      forWho: forWho ? (forWho.selectedOptions[0]?.textContent ?? '') : null,
       picture: picture && picture.width > 0 ? { ...middle(picture), width: picture.width } : null,
     },
     zoom: !off && shown(shadow.querySelector('.zoom')),
   };
+}
+
+/**
+ * Runs in the page, in the extension's world: picks who the open box's comment is for. A native list opens its own
+ * pop-up, which the debugger's mouse cannot press in a headless browser, so the choice is made as the list makes it.
+ */
+function pickForInPage(value: string): boolean {
+  const host = document.querySelector('div[data-bash-ai-comments]');
+  const shadow =
+    host &&
+    (
+      chrome as unknown as { dom: { openOrClosedShadowRoot(el: Element): ShadowRoot | null } }
+    ).dom.openOrClosedShadowRoot(host);
+  const select = shadow?.querySelector<HTMLSelectElement>('.card select.who-for');
+  if (!select || select.disabled) return false;
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  return select.value === value;
 }
 
 interface Target {
@@ -294,6 +339,8 @@ defineCheck({
     await commandCenterStorage.set(connection);
     await commentPagesStorage.set(null);
     await commentPinsStorage.set({ show: true });
+    await commentsForStorage.set({ to: null });
+    await commentsSeenStorage.set({ forMe: null });
     if (standIn) await fetch(`${base}/reset`, { method: 'POST' });
 
     const pictureOf = (row: Kept | undefined) => measurePicture(base, token, row);
@@ -373,6 +420,12 @@ defineCheck({
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     };
     const layer = () => inPage(id, readLayerInPage, []);
+    /** What a person sees now: the page, and the panel beside it (for the report; null when not taken). */
+    const pagePicture = async () => {
+      const shot = await send('Page.captureScreenshot', { format: 'png' }).catch(() => null);
+      return shot ? `data:image/png;base64,${(shot as { data: string }).data}` : null;
+    };
+    const panelPicture = () => chrome.tabs.captureVisibleTab(view!.id!, { format: 'png' }).catch(() => null);
     const box = (target: Target, bring = false) => inPage(id, boxInPage, [target, bring]);
     const heard = async () =>
       (await inMain(id, () => (window as unknown as { heard?: string[] }).heard?.slice() ?? null)) ?? [];
@@ -752,7 +805,7 @@ defineCheck({
       report.ownNumbering = (await kept()).find(c => c.body.startsWith('Approve needs'))?.number === 1;
 
       // 8. The checklist: a row opens its page and its pin.
-      report.mineScope = await say('Mine');
+      report.mineScope = await say('From me');
       const mine = await until(body, b => b.includes('Fix the footnote') && b.includes('Approve needs'), 5_000);
       report.mineListsBothPages = mine.includes('Lead details') && mine.includes('Weekly report');
       await say('Fix the footnote');
@@ -840,6 +893,122 @@ defineCheck({
         report.linkOff = off === 'off' && !(await (await fetch(link)).text()).includes('Review of the report');
       }
 
+      // 12. Who a comment is for. The box of a new comment starts on no one; Devon is picked, and Command Center
+      // keeps it and would tell him. The next box starts on Devon.
+      const pickFor = (value: string) => inPage(id, pickForInPage, [value]);
+      const TOOLTIP: Target = { sel: '#resort' };
+      await say('Add comment');
+      await until(layer, l => l.bar, 5_000);
+      const tip = await box(TOOLTIP, true);
+      await sleep(200);
+      await click((await box(TOOLTIP)).cx, tip.found ? (await box(TOOLTIP)).cy : 0);
+      const fresh = await until(layer, l => l.card.forWho !== null, 5_000);
+      report.boxStartsOnNoOne = fresh.card.forWho === 'No one';
+      report.pickedDevon = await pickFor('m-dev');
+      report.cFor = await write('Needs a tooltip');
+      const forDevon = (await kept()).find(c => c.body === 'Needs a tooltip');
+      report.keptForDevon = forDevon?.assignee?.id === 'm-dev';
+      if (standIn) {
+        const state = (await (await fetch(`${base}/state`)).json()) as {
+          notices: Array<{ to: string; ids: string[] }>;
+        };
+        report.devonTold = state.notices.some(n => n.to === 'm-dev' && n.ids.includes(forDevon?.id ?? '-'));
+      }
+      report.pickRemembered = (await commentsForStorage.get()).to === 'm-dev';
+      const next = await box({ sel: '#redraw' }, true);
+      await sleep(200);
+      await click((await box({ sel: '#redraw' })).cx, next.found ? (await box({ sel: '#redraw' })).cy : 0);
+      report.nextBoxStartsOnDevon =
+        (await until(layer, l => l.card.forWho === 'Devon Builder', 5_000)).card.forWho === 'Devon Builder';
+      report.imageBox = await pagePicture();
+      await key('Escape', 27);
+      await key('Escape', 27);
+      await until(layer, l => !l.bar && !l.card.shown, 3_000);
+
+      // 12b. The thread changes who it is for: to the person (an amber pin), then to no one.
+      const tipNumber = forDevon?.number ?? 0;
+      await box(TOOLTIP, true);
+      await sleep(300);
+      const tipPin = (await until(layer, l => l.pins.some(p => p.n === tipNumber && p.shown), 4_000)).pins.find(
+        p => p.n === tipNumber,
+      );
+      if (tipPin) await click(tipPin.cx, tipPin.cy);
+      report.threadSaysDevon =
+        (await until(layer, l => l.card.shown && l.card.forWho === 'Devon Builder', 5_000)).card.forWho ===
+        'Devon Builder';
+      await pickFor('m-self');
+      report.reassignedToMe =
+        (await until(kept, l => l.find(c => c.body === 'Needs a tooltip')?.assignee?.id === 'm-self', 5_000)).find(
+          c => c.body === 'Needs a tooltip',
+        )?.assignee?.id === 'm-self';
+      report.pinAmberForMe = !!(await until(layer, l => !!l.pins.find(p => p.n === tipNumber)?.forMe, 4_000)).pins.find(
+        p => p.n === tipNumber,
+      )?.forMe;
+      // The list is pressed again once the change is kept (it is off while one is on its way).
+      report.clearPicked = await until(() => pickFor(''), Boolean, 4_000);
+      report.clearedToNoOne =
+        (await until(kept, l => l.find(c => c.body === 'Needs a tooltip')?.assignee === null, 5_000)).find(
+          c => c.body === 'Needs a tooltip',
+        )?.assignee === null;
+      report.pinNotAmberAfter = !(
+        await until(layer, l => !l.pins.find(p => p.n === tipNumber)?.forMe, 4_000)
+      ).pins.find(p => p.n === tipNumber)?.forMe;
+      await key('Escape', 27);
+
+      // 12c. A teammate sends a comment to the person. Once the list of pages is read again (here: the tab is
+      // reloaded after the list went stale), the rail's Comments icon has a dot and the pin is amber; the view opens
+      // on For me, which lists it, and the dot goes.
+      if (standIn) {
+        await say('Chat');
+        const firstId = (await kept()).find(c => c.body === 'Make this button blue')?.id;
+        await fetch(`${base}/from-teammate`, {
+          method: 'POST',
+          body: JSON.stringify({
+            pageUrl: PAGE,
+            pageTitle: 'Weekly report',
+            body: 'Check the totals',
+            anchorOf: firstId,
+          }),
+        });
+        const stale = await commentPagesStorage.get();
+        if (stale) await commentPagesStorage.set({ ...stale, at: 0 });
+        await chrome.tabs.reload(id);
+        await waitForLoad(id);
+        report.railDot = (
+          await until(
+            async () => ((await panel(id, 'read')) as { fresh?: string[] }).fresh ?? [],
+            f => f.includes('comments'),
+            8_000,
+          )
+        ).includes('comments');
+        // Its pin is on the element of the first comment, which the reload may have left off the screen.
+        await box(SAVE, true);
+        report.teammatePinAmber = (await until(layer, l => l.pins.some(p => p.forMe && p.shown), 6_000)).pins.some(
+          p => p.forMe && p.shown,
+        );
+        await say('Comments');
+        const forMeList = await until(body, b => b.includes('Check the totals'), 6_000);
+        report.opensOnForMe = forMeList.includes('Check the totals') && !forMeList.includes('Fix the footnote');
+        report.imageForMe = await panelPicture();
+        report.seenKept =
+          (
+            await until(
+              () => commentsSeenStorage.get(),
+              v => !!v.forMe,
+              3_000,
+            )
+          ).forMe !== null;
+        await say('Chat');
+        await sleep(400);
+        report.dotGone = !(((await panel(id, 'read')) as { fresh?: string[] }).fresh ?? []).includes('comments');
+        await say('Comments');
+      }
+      // From me lists by the teammate each comment is for.
+      await say('From me');
+      const fromMe = await until(body, b => b.includes('Not sent to anyone') && b.includes('Devon Builder'), 5_000);
+      report.fromMeByTeammate = fromMe.includes('Not sent to anyone') && fromMe.includes('Devon Builder');
+      report.imageFromMe = await panelPicture();
+
       // 11. While the agent works in the tab, the pins are out of its way; they come back when it is done.
       await call('session.detach', { tabId: id }).catch(() => undefined);
       await seedFixtureModel();
@@ -857,7 +1026,18 @@ defineCheck({
       );
       report.backAfterRun = after.status === 'Done' && !after.hidden;
 
-      const skip = new Set(['afterReload', 'share', 'pictures', 'image', 'scrollTrace', 'link', 'shots']);
+      const skip = new Set([
+        'afterReload',
+        'share',
+        'pictures',
+        'image',
+        'imageBox',
+        'imageForMe',
+        'imageFromMe',
+        'scrollTrace',
+        'link',
+        'shots',
+      ]);
       const failed = Object.entries(report).filter(([name, value]) => !skip.has(name) && value !== true);
       if (failed.length)
         throw new Error(`failed: ${failed.map(([name]) => name).join(', ')} ${JSON.stringify(withoutImages(report))}`);
@@ -874,6 +1054,8 @@ defineCheck({
       await chrome.tabs.remove(id).catch(() => undefined);
       await commandCenterStorage.set(before);
       await commentPagesStorage.set(null);
+      await commentsForStorage.set({ to: null });
+      await commentsSeenStorage.set({ forMe: null });
       if (standIn) await fetch(`${base}/reset`, { method: 'POST' }).catch(() => undefined);
     }
   },

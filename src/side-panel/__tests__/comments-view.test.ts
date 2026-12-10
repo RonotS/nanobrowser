@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  byPerson,
   commentsDetails,
   commentsOfPage,
+  commentsOfScope,
   groupByPage,
+  groupByPerson,
   mergeComments,
   pageLabel,
   pinList,
@@ -10,6 +13,7 @@ import {
   sharedPage,
   shortDay,
 } from '../comments-view';
+import { newForMe } from '@src/store/page-comments';
 import type { PageComment } from '@src/store/page-comments';
 
 let made = 0;
@@ -132,5 +136,69 @@ describe('the Comments view', () => {
 
   it('lists pins in order, once', () => {
     expect(pinList([5, 2, 5])).toBe('#2, #5');
+  });
+});
+
+describe('who a comment is for', () => {
+  const lee = { id: 'm2', name: 'Lee' };
+  const ana = { id: 'm3', name: 'Ana' };
+  const me = { id: 'm1', name: 'Dana' };
+
+  it('lists what was sent to the person, and what they made or sent on', () => {
+    const made = comment({ id: 'made' });
+    const sentToMe = comment({ id: 'to-me', mine: false, author: lee, assignee: me, sentBy: 'Lee', forMe: true });
+    const sentOn = comment({ id: 'sent-on', mine: false, author: lee, assignee: ana, sentBy: 'Dana', sentByMe: true });
+    // A Command Center from before says nothing of who sent it on.
+    const older = comment({ id: 'older', mine: false, author: lee, assignee: me, forMe: true, sentByMe: undefined });
+    const lists = { onPage: [], mine: [made, sentToMe, sentOn, older], everyone: [made] };
+    expect(commentsOfScope('forMe', null, lists).map(c => c.id)).toEqual(['to-me', 'older']);
+    expect(commentsOfScope('fromMe', null, lists).map(c => c.id)).toEqual(['made', 'sent-on']);
+    expect(commentsOfScope('all', null, lists).map(c => c.id)).toEqual(['made']);
+    expect(commentsOfScope('page', 'app.example.test/reports', lists)).toHaveLength(4);
+    expect([byPerson('page'), byPerson('forMe'), byPerson('fromMe'), byPerson('all')]).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it('groups by teammate, by name, the ones for no one last, a page together within each', () => {
+    const groups = groupByPerson([
+      comment({ id: 'none', assignee: null }),
+      comment({ id: 'lee-2', number: 2, assignee: lee }),
+      comment({ id: 'me', assignee: me, forMe: true }),
+      comment({
+        id: 'lee-pricing',
+        number: 1,
+        assignee: lee,
+        pageKey: 'site.test/pricing',
+        pageUrl: 'https://site.test/pricing',
+        updatedAt: '2026-12-09T00:00:00.000Z',
+      }),
+      comment({ id: 'lee-1', number: 1, assignee: lee }),
+    ]);
+    expect(groups.map(g => [g.person?.name ?? null, g.me, g.comments.map(c => c.id)])).toEqual([
+      ['Dana', true, ['me']],
+      ['Lee', false, ['lee-pricing', 'lee-1', 'lee-2']],
+      [null, false, ['none']],
+    ]);
+  });
+
+  it('says who sent it on when that was not its author', () => {
+    expect(commentsDetails([comment({ assignee: lee, sentBy: 'Ana' })])).toContain('sent to Lee by Ana');
+    expect(commentsDetails([comment({ assignee: lee, sentBy: 'Dana' })])).not.toContain(' by Dana');
+  });
+
+  it('puts a dot on the rail only for something sent since the person last looked', () => {
+    const pages = (latest: string | null, open = 1) => ({ at: 0, pages: {}, forMe: { open, latest } });
+    expect(newForMe(pages('2026-12-09T10:00:00.000Z'), null)).toBe(true);
+    expect(newForMe(pages('2026-12-09T10:00:00.000Z'), '2026-12-09T09:00:00.000Z')).toBe(true);
+    expect(newForMe(pages('2026-12-09T10:00:00.000Z'), '2026-12-09T10:00:00.000Z')).toBe(false);
+    // Done since, or nothing sent by someone else, or a Command Center from before: no dot.
+    expect(newForMe(pages('2026-12-09T10:00:00.000Z', 0), null)).toBe(false);
+    expect(newForMe(pages(null), null)).toBe(false);
+    expect(newForMe({ at: 0, pages: {} }, null)).toBe(false);
+    expect(newForMe(null, null)).toBe(false);
   });
 });

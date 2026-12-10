@@ -727,11 +727,13 @@
   "comments.hidePins": "Hide pins on pages",
   "comments.showPins": "Show pins on pages",
   "comments.scope.page": "This page",
-  "comments.scope.mine": "Mine",
+  "comments.scope.forMe": "For me",
+  "comments.scope.fromMe": "From me",
   "comments.scope.all": "Everyone",
   "comments.filter.open": "Open",
   "comments.filter.done": "Done",
   "comments.empty": "No comments",
+  "comments.emptyForMe": "Nothing sent to you",
   "comments.signIn": "Sign in to Command Center to use comments.",
   "comments.failed": "That didn't work. Try again.",
   "comments.refused.not-a-page": "Comments don't work on this page.",
@@ -749,6 +751,8 @@
   "comments.removeSure": "Yes, remove",
   "comments.notHere": "Not on the page now",
   "comments.sentTo": "To {name}",
+  "comments.sentBy": "Sent by {name}",
+  "comments.forNobody": "Not sent to anyone",
   "comments.replies": "{n} replies",
   "comments.sendTitle": "Send {n} to",
   "comments.person": "Pick a teammate",
@@ -791,5 +795,8 @@
   "comments.picture": "Screenshot of comment {n}",
   "comments.layer.rectangle": "Rectangle",
   "comments.layer.circle": "Circle",
-  "comments.layer.picture": "Screenshot"
+  "comments.layer.picture": "Screenshot",
+  "comments.layer.forWho": "For",
+  "comments.layer.nobody": "No one",
+  "comments.layer.me": "Me"
 }

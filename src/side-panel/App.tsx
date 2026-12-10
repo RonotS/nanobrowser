@@ -66,6 +66,7 @@ import { TeachVideo } from './TeachVideo';
 import { PanelRail } from './PanelRail';
 import { MeetingView } from './MeetingView';
 import { CommentsView } from './CommentsView';
+import { commentPagesStorage, commentsSeenStorage, freshCommentPages, newForMe } from '@src/store/page-comments';
 import { meetingStorage } from '@src/store/meeting-bot';
 import { notesStorage } from '@src/store/meeting-notes';
 import type { RailView } from './PanelRail';
@@ -202,6 +203,21 @@ export function App() {
   useEffect(() => {
     if (view === 'videos' && videosFresh) setVideosFresh(false);
   }, [view, videosFresh]);
+  /**
+   * Page comments sent to the person since they last looked at For me: a dot on the Comments icon. The list behind it
+   * is read again while the panel is open, at most every few minutes (the worker also reads it as pages change).
+   */
+  const commentPages = useStorage(commentPagesStorage, null);
+  const commentsSeen = useStorage(commentsSeenStorage, { forMe: null });
+  const commentsFresh = newForMe(commentPages, commentsSeen.forMe);
+  const signedInToCommandCenter = commandCenter !== null;
+  useEffect(() => {
+    if (!signedInToCommandCenter) return undefined;
+    const read = () => void freshCommentPages().catch(() => undefined);
+    read();
+    const every = setInterval(read, 60_000);
+    return () => clearInterval(every);
+  }, [signedInToCommandCenter]);
   /** Bash AI is in a meeting this panel follows (the Meeting view's dot). */
   const [inMeeting, setInMeeting] = useState(false);
   useEffect(() => {
@@ -1029,7 +1045,7 @@ export function App() {
           onPick={setView}
           live={inMeeting}
           notes={notesLive}
-          fresh={videosFresh ? ['videos'] : []}
+          fresh={[...(videosFresh ? (['videos'] as const) : []), ...(commentsFresh ? (['comments'] as const) : [])]}
         />
       </div>
     </div>

@@ -727,11 +727,13 @@
   "comments.hidePins": "隱藏頁面上的圖釘",
   "comments.showPins": "顯示頁面上的圖釘",
   "comments.scope.page": "本頁",
-  "comments.scope.mine": "我的",
+  "comments.scope.forMe": "給我的",
+  "comments.scope.fromMe": "我發出的",
   "comments.scope.all": "所有人",
   "comments.filter.open": "未完成",
   "comments.filter.done": "已完成",
   "comments.empty": "沒有註解",
+  "comments.emptyForMe": "沒有發給你的評論",
   "comments.signIn": "登入 Command Center 後即可使用註解。",
   "comments.failed": "沒有成功，請再試一次。",
   "comments.refused.not-a-page": "此頁面無法使用註解。",
@@ -749,6 +751,8 @@
   "comments.removeSure": "確認刪除",
   "comments.notHere": "頁面上現在找不到",
   "comments.sentTo": "給 {name}",
+  "comments.sentBy": "由 {name} 發送",
+  "comments.forNobody": "未發給任何人",
   "comments.replies": "{n} 則回覆",
   "comments.sendTitle": "將 {n} 則傳送給",
   "comments.person": "選擇同事",
@@ -791,5 +795,8 @@
   "comments.picture": "註解 {n} 的截圖",
   "comments.layer.rectangle": "矩形",
   "comments.layer.circle": "圓形",
-  "comments.layer.picture": "截圖"
+  "comments.layer.picture": "截圖",
+  "comments.layer.forWho": "給",
+  "comments.layer.nobody": "無人",
+  "comments.layer.me": "我"
 }
