@@ -14,6 +14,10 @@
 //   in Command Center with the comment, and shown under it in the checklist and in the thread on the page.
 // - A share link's pictures are taken here (`capture`): each screen of a page with the shared pins on it, and only
 //   when the person makes a link.
+// - Who a comment is for (Aaron 2026-12-09: "it should also be assigned to other people, to other staff members"):
+//   the layer asks here for the team (`people`, read only when the person writes or opens a thread) and sends the
+//   pick with the new comment or from the thread (`assign`); Command Center tells the teammate on Discord. The last
+//   pick is remembered (`commentsForStorage`), so a run of comments for one person needs it picked once.
 import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
 import { setLanguage, t } from '@src/ui/i18n';
 import {
@@ -21,18 +25,22 @@ import {
   commentPagesStorage,
   commentPinsStorage,
   commentTabsStorage,
+  commentsForStorage,
   createComment,
   pageKeyOf,
   readCommentPages,
+  readCommentPeople,
   readCommentPicture,
   readPageComments,
   removeComment,
   replyToComment,
   saveCommentPicture,
+  sendComments,
   updateComment,
 } from '@src/store/page-comments';
 import { cropPlan } from '@src/store/pin-anchor';
 import type {
+  CommentPerson,
   CommentTab,
   CommentTabs,
   CommentsPageMessage,
@@ -78,6 +86,8 @@ const SHOT_BYTES = 500_000;
 const SHOT_KEPT_MS = 3 * 60_000;
 const PICTURE_KEPT_MS = 10 * 60_000;
 const PICTURES_KEPT = 24;
+/** The team for "For", read again after this long. */
+const PEOPLE_MS = 10 * 60_000;
 
 /** A picture as the worker holds it. */
 interface Picture {
@@ -129,6 +139,8 @@ export class PageComments {
   #shots = new Map<string, Picture & { tabId: number; at: number }>();
   /** Comments' pictures read for a thread on a page. */
   #pictures = new Map<string, { dataUrl: string | null; at: number }>();
+  /** The team a comment can be for, and when it was read. */
+  #people: { at: number; list: CommentPerson[] } | null = null;
 
   constructor(private readonly ports: CommentPorts) {}
 
@@ -226,6 +238,9 @@ export class PageComments {
       rectangle: t('comments.layer.rectangle'),
       circle: t('comments.layer.circle'),
       picture: t('comments.layer.picture'),
+      forWho: t('comments.layer.forWho'),
+      nobody: t('comments.layer.nobody'),
+      me: t('comments.layer.me'),
     };
     this.#labels = { language, labels };
     return labels;
@@ -352,6 +367,26 @@ export class PageComments {
     void this.sync(tabId).catch(() => undefined);
   }
 
+  /** The team a comment can be for. One that could not be read keeps the list there was. */
+  async #team(): Promise<CommentPerson[]> {
+    if (this.#people && Date.now() - this.#people.at < PEOPLE_MS) return this.#people.list;
+    try {
+      this.#people = { at: Date.now(), list: await readCommentPeople() };
+    } catch (error) {
+      if (!this.#people) throw error;
+    }
+    return this.#people.list;
+  }
+
+  /**
+   * After Command Center made or changed a comment: when it did not take who the comment is for (a Command Center
+   * from before), the comment is sent to them the old way, which tells them on Discord too.
+   */
+  async #sendIfIgnored(comment: PageComment, to: string | null | undefined): Promise<void> {
+    if (!to || comment.assignee?.id === to) return;
+    await sendComments([comment.id], to, '');
+  }
+
   /* ── What the page's layer asks ──────────────────────────────────── */
 
   async fromPage(message: CommentsPageMessage, tabId: number, tabUrl: string): Promise<Record<string, unknown>> {
@@ -383,16 +418,24 @@ export class PageComments {
     }
     if (message.op === 'shoot') return { shot: await this.#shoot(tabId, message.region, message.masks, message.view) };
     if (message.op === 'picture') return { picture: await this.#pictureOf(message.id) };
+    if (message.op === 'people') {
+      const [people, last] = await Promise.all([this.#team(), commentsForStorage.get()]);
+      // The last pick counts only while that teammate is still on the team.
+      return { people, to: people.some(p => p.id === last.to) ? last.to : null };
+    }
     let url = tabUrl;
     if (message.op === 'create') {
       url = message.pageUrl;
+      const to = message.to || undefined;
       const made = await createComment({
         pageUrl: message.pageUrl,
         pageTitle: message.pageTitle,
         anchor: message.anchor,
         excerpt: message.excerpt,
         body: message.body,
+        ...(to ? { to } : {}),
       });
+      void commentsForStorage.set({ to: to ?? null });
       const shot = message.shot ? this.#shots.get(message.shot) : undefined;
       if (message.shot) this.#shots.delete(message.shot);
       if (shot && shot.tabId === tabId) {
@@ -401,10 +444,14 @@ export class PageComments {
           console.warn('[comments] a picture was not kept', error),
         );
       }
+      // The comment is kept whether or not it reached the teammate; its thread shows who it is for.
+      await this.#sendIfIgnored(made, to).catch(error => console.warn('[comments] not sent to the teammate', error));
     } else if (message.op === 'reply') await replyToComment(message.id, message.body);
     else if (message.op === 'status') await updateComment(message.id, { status: message.status });
     else if (message.op === 'edit') await updateComment(message.id, { body: message.body });
-    else if (message.op === 'reanchor') {
+    else if (message.op === 'assign') {
+      await this.#sendIfIgnored(await updateComment(message.id, { to: message.to }), message.to);
+    } else if (message.op === 'reanchor') {
       await updateComment(message.id, { anchor: message.anchor, excerpt: message.excerpt });
     } else {
       await removeComment(message.id);

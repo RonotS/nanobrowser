@@ -1,7 +1,10 @@
 // The Comments view (Aaron 2026-12-08: "a Markup clone … inside Bash AI"; "the checklist should be on Bash AI"): the
 // checklist of page comments. Add comment turns the page into a picker (the layer on the page does the rest); the
-// list shows this page's comments, the person's own with the ones sent to them, or everyone's for a role that sees
-// all. A row opens its page and flashes its pin. Picked rows can be sent to a teammate (their checklist, and a
+// list shows this page's comments, the ones sent to the person (For me, by page), the ones they made or sent on (From
+// me, by the teammate each is for), or everyone's by teammate for a role that sees all (Aaron 2026-12-09: "how do we
+// group items to be assigned to a specific staff member?"). The view opens on For me when something new was sent to
+// the person since they last looked, which also takes the dot off the rail's Comments icon. A row opens its page and
+// flashes its pin. Picked rows can be sent to a teammate (their checklist, and a
 // message in their Discord 1-on-1 channel), shared by a link with someone outside the team (pictures of each page
 // with the pins numbered, taken when the link is made), or handed to the chat. A comment that has a picture shows it
 // under its words: the part of the page it is on, as it looked when the comment was made (Aaron that evening: "under
@@ -16,6 +19,7 @@ import {
   commentPagesStorage,
   commentPinsStorage,
   commentTabsStorage,
+  commentsSeenStorage,
   createShare,
   pageKeyOf,
   readChecklist,
@@ -24,6 +28,7 @@ import {
   readPageComments,
   readShares,
   removeComment,
+  newForMe,
   revokeShare,
   sendComments,
   shareUrl,
@@ -58,9 +63,11 @@ import {
   TrashIcon,
 } from '@src/ui/icons';
 import {
+  byPerson,
   commentsDetails,
-  commentsOfPage,
+  commentsOfScope,
   groupByPage,
+  groupByPerson,
   pageLabel,
   pinList,
   shareTitle,
@@ -93,6 +100,7 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
   const tabs = useStorage(commentTabsStorage, { tabs: {}, tick: 0 });
   const pins = useStorage(commentPinsStorage, { show: true });
   const pages = useStorage(commentPagesStorage, null);
+  const seen = useStorage(commentsSeenStorage, { forMe: null });
   const connection = useStorage(commandCenterStorage, null);
   const tab = tabs.tabs[String(tabId)] ?? null;
   const pageKey = tab?.pageKey ?? null;
@@ -122,6 +130,19 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
   useEffect(() => {
     void ask({ type: 'kai-comments', op: 'sync', tabId }).catch(() => undefined);
   }, [tabId]);
+  // Something new was sent to the person since they last looked: the view opens on it.
+  useEffect(() => {
+    void Promise.all([commentPagesStorage.get(), commentsSeenStorage.get()]).then(([list, last]) => {
+      if (newForMe(list, last.forMe)) setScope('forMe');
+    });
+  }, []);
+  // Looking at For me is having seen what was sent so far: the rail's dot goes.
+  const latestForMe = pages?.forMe?.latest ?? null;
+  useEffect(() => {
+    if (scope === 'forMe' && latestForMe && (!seen.forMe || latestForMe > seen.forMe)) {
+      void commentsSeenStorage.set({ forMe: latestForMe });
+    }
+  }, [scope, latestForMe, seen.forMe]);
 
   const signedIn = connection !== null;
   const load = useCallback(
@@ -160,13 +181,15 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
     return () => stop.abort();
   }, [load, tabs.tick]);
   useEffect(() => {
-    if (scope === 'all' && !seesAll && !loading) setScope('mine');
+    if (scope === 'all' && !seesAll && !loading) setScope('fromMe');
   }, [scope, seesAll, loading]);
 
   const inScope = useMemo(
-    () => (scope === 'page' ? commentsOfPage(pageKey, onPage, mine) : scope === 'all' ? everyone : mine),
+    () => commentsOfScope(scope, pageKey, { onPage, mine, everyone }),
     [scope, pageKey, onPage, mine, everyone],
   );
+  const forMeOpen = useMemo(() => mine.filter(c => c.forMe && c.status === 'open').length, [mine]);
+  const forMeNew = newForMe(pages, seen.forMe);
   const shown = useMemo(() => inScope.filter(c => c.status === filter), [inScope, filter]);
   const counts = useMemo(
     () => ({
@@ -178,7 +201,29 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
   // Picked rows that left the list (done, removed, another scope) are no longer picked.
   const pickedRows = useMemo(() => shown.filter(c => picked.has(c.id)), [shown, picked]);
   const missing = useMemo(() => new Set(scope === 'page' ? (tab?.missing ?? []) : []), [scope, tab?.missing]);
-  const groups = useMemo(() => groupByPage(shown), [shown]);
+  const grouped = byPerson(scope);
+  // Page groups have a heading except on This page; a teammate's group says who.
+  const groups = useMemo(
+    () =>
+      grouped
+        ? groupByPerson(shown).map(g => ({
+            key: `p:${g.key}`,
+            title: g.person
+              ? g.me
+                ? t('comments.me', { name: g.person.name })
+                : g.person.name
+              : t('comments.forNobody'),
+            sub: '',
+            comments: g.comments,
+          }))
+        : groupByPage(shown).map(g => ({
+            key: g.pageKey,
+            title: scope === 'page' ? '' : g.title || pageLabel(g.url),
+            sub: pageLabel(g.url),
+            comments: g.comments,
+          })),
+    [grouped, shown, scope],
+  );
 
   const run = async (key: string, work: () => Promise<void>) => {
     if (busy) return;
@@ -319,9 +364,20 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
       </div>
 
       <div className="flex items-center gap-1 border-b border-nb-border/60 px-3 py-1.5">
-        {(['page', 'mine', ...(seesAll ? ['all'] : [])] as CommentScope[]).map(s => (
+        {(['page', 'forMe', 'fromMe', ...(seesAll ? ['all'] : [])] as CommentScope[]).map(s => (
           <Pill key={s} on={scope === s} onClick={() => setScope(s)}>
             {t(`comments.scope.${s}` as MessageKey)}
+            {s === 'forMe' && forMeOpen ? (
+              <>
+                {' '}
+                <span
+                  className={`inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold ${
+                    forMeNew ? 'bg-amber-500 text-white' : 'bg-nb-surface text-nb-muted'
+                  }`}>
+                  {forMeOpen}
+                </span>
+              </>
+            ) : null}
           </Pill>
         ))}
         <span className="flex-1" />
@@ -344,17 +400,21 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
             <span className="flex size-11 items-center justify-center rounded-2xl bg-nb-surface text-nb-muted">
               <MarkerIcon size={20} />
             </span>
-            <p className="text-sm text-nb-muted">{loading ? t('side.loading') : t('comments.empty')}</p>
+            <p className="text-sm text-nb-muted">
+              {loading ? t('side.loading') : t(scope === 'forMe' ? 'comments.emptyForMe' : 'comments.empty')}
+            </p>
           </div>
         ) : (
           groups.map(group => (
-            <div key={group.pageKey} className="border-b border-nb-border/40 last:border-b-0">
-              {scope !== 'page' ? (
+            <div key={group.key} className="border-b border-nb-border/40 last:border-b-0">
+              {group.title ? (
                 <p className="flex items-baseline gap-2 px-3 pt-2.5 text-[11px] text-nb-muted">
-                  <span className="min-w-0 truncate font-semibold text-nb-fg">
-                    {group.title || pageLabel(group.url)}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{pageLabel(group.url)}</span>
+                  <span className="min-w-0 truncate font-semibold text-nb-fg">{group.title}</span>
+                  {grouped ? (
+                    <span className="shrink-0">{group.comments.length}</span>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{group.sub}</span>
+                  )}
                 </p>
               ) : null}
               <ul className="flex flex-col py-1">
@@ -362,6 +422,7 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
                   <CommentRow
                     key={comment.id}
                     comment={comment}
+                    context={grouped ? 'person' : scope === 'forMe' ? 'forMe' : 'page'}
                     picked={picked.has(comment.id)}
                     notHere={missing.has(comment.id) || lost === comment.id}
                     busy={busy}
@@ -500,6 +561,7 @@ export function CommentsView({ tabId, onAsk }: { tabId: number; onAsk: (ask: Sid
 
 function CommentRow({
   comment,
+  context,
   picked,
   notHere,
   busy,
@@ -509,6 +571,11 @@ function CommentRow({
   onRemove,
 }: {
   comment: PageComment;
+  /**
+   * Where the row is: under its page (who it was sent to is said), in For me (who sent it on, when not its author),
+   * or under the teammate it is for (its page is said instead).
+   */
+  context: 'page' | 'forMe' | 'person';
   picked: boolean;
   /** Its element is not on the page as it is now. */
   notHere: boolean;
@@ -521,10 +588,13 @@ function CommentRow({
   const [sure, setSure] = useState(false);
   const done = comment.status === 'done';
   const opening = busy === `open:${comment.id}`;
+  const sentOn = comment.sentBy && comment.sentBy !== comment.author.name ? comment.sentBy : null;
   const meta = [
     comment.author.name,
     shortDay(comment.createdAt),
-    comment.assignee ? t('comments.sentTo', { name: comment.assignee.name }) : '',
+    context === 'person' ? comment.pageTitle || pageLabel(comment.pageUrl) : '',
+    context === 'page' && comment.assignee ? t('comments.sentTo', { name: comment.assignee.name }) : '',
+    context === 'forMe' && sentOn ? t('comments.sentBy', { name: sentOn }) : '',
     comment.replies.length ? t('comments.replies', { n: comment.replies.length }) : '',
   ].filter(Boolean);
   return (

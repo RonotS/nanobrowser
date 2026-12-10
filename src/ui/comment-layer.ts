@@ -17,6 +17,11 @@
 // When a comment is made, the worker takes a picture of the part of the screen it is on ("under the comment section,
 // also show the screenshot for context comparison"): the layer hides itself but the mark for that moment, and says
 // which boxes to paint over. A thread shows its comment's picture under the words.
+//
+// A comment is for one teammate, or for no one (Aaron 2026-12-09: "it should also be assigned to other people, to
+// other staff members as well"): the box of a new comment has a "For" choice that starts on the last pick, and a
+// thread has one that anyone can change. The team is asked of the worker only when a box or a thread opens. A pin sent
+// to the person is amber, as its row is in the checklist.
 import {
   FRAMES,
   LAYER_ATTR,
@@ -34,7 +39,7 @@ import {
 } from './comment-dom';
 import { SHAPE_MIN, overlap, pictureRegion, shapeBox } from '@src/store/pin-anchor';
 import type { Box, PinAnchor, PinShape, PinState } from '@src/store/pin-anchor';
-import type { CommentsPageMessage, CommentsTabCommand, PageComment } from '@src/store/page-comments';
+import type { CommentPerson, CommentsPageMessage, CommentsTabCommand, PageComment } from '@src/store/page-comments';
 
 /** The words the layer shows, in the person's language (the worker sends them: the catalogues stay out of pages). */
 export type LayerLabels = Record<
@@ -56,7 +61,10 @@ export type LayerLabels = Record<
   | 'failed'
   | 'rectangle'
   | 'circle'
-  | 'picture',
+  | 'picture'
+  | 'forWho'
+  | 'nobody'
+  | 'me',
   string
 >;
 
@@ -80,6 +88,9 @@ export const DEFAULT_LABELS: LayerLabels = {
   rectangle: 'Rectangle',
   circle: 'Circle',
   picture: 'Screenshot',
+  forWho: 'For',
+  nobody: 'No one',
+  me: 'Me',
 };
 
 interface Pin {
@@ -128,6 +139,8 @@ const STYLE = `
 .pin:hover, .pin.open { background: #1D4ED8; z-index: 2; }
 .pin:focus-visible { outline: 2px solid #06B6D4; outline-offset: 2px; }
 .pin.moved { border-style: dashed; border-color: #FBBF24; }
+.pin.forme { background: #D97706; }
+.pin.forme:hover, .pin.forme.open { background: #B45309; }
 .pin.done { background: #059669; }
 .pin.flash { animation: flash 1.4s ease-out 1; }
 @keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.9); } 100% { box-shadow: 0 0 0 26px rgba(37, 99, 235, 0); } }
@@ -136,7 +149,12 @@ const STYLE = `
 .card { position: fixed; left: 0; top: 0; width: ${CARD_WIDTH}px; max-height: min(70vh, 460px); display: none; flex-direction: column; border-radius: 12px; background: #0F1538; border: 1px solid rgba(148, 163, 216, 0.35); box-shadow: 0 12px 36px rgba(10, 14, 39, 0.6); pointer-events: auto; overflow: hidden; }
 .head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 12px; border-bottom: 1px solid rgba(148, 163, 216, 0.18); }
 .badge { flex: none; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #2563EB; color: #FFFFFF; font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.badge.forme { background: #D97706; }
 .badge.done { background: #059669; }
+.for { display: flex; align-items: center; gap: 8px; color: #8FA0C7; font-size: 12px; }
+select.who-for { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(148, 163, 216, 0.35); background: #0A0E27; color: #F1F5FF; font: inherit; font-size: 12px; outline: none; cursor: pointer; }
+select.who-for:focus { border-color: #2563EB; }
+select.who-for:disabled { opacity: 0.5; cursor: default; }
 .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .when { color: #8FA0C7; font-weight: 400; }
 .x { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: #8FA0C7; font-size: 16px; line-height: 1; cursor: pointer; }
@@ -257,6 +275,12 @@ export function startCommentLayer(): void {
   let sending = false;
   /** Comments' pictures, read once for a thread. */
   const pictures = new Map<string, { bitmap: ImageBitmap | null }>();
+  /** The team a comment can be for: asked of the worker when a box or a thread first opens. */
+  let people: CommentPerson[] | null = null;
+  let peopleAsked = false;
+  /** Who the comment being written is for (a teammate's id, null for no one), and whether the person picked it. */
+  let draftTo: string | null = null;
+  let draftToPicked = false;
   let zoomId: string | null = null;
   let busy = false;
   let lastError = '';
@@ -302,6 +326,9 @@ export function startCommentLayer(): void {
     /** A picture just taken, by its token; a comment's picture as a data URL. */
     shot?: string | null;
     picture?: string | null;
+    /** The team, and who the last comment was for. */
+    people?: CommentPerson[];
+    to?: string | null;
   };
 
   async function send(message: CommentsPageMessage): Promise<Answer> {
@@ -494,6 +521,7 @@ export function startCommentLayer(): void {
       pin.node.style.display = seen ? '' : 'none';
       if (seen) pin.node.style.transform = `translate(${Math.round(pin.x)}px, ${Math.round(pin.y - PIN)}px)`;
       pin.node.classList.toggle('done', pin.comment.status === 'done');
+      pin.node.classList.toggle('forme', pin.comment.forMe && pin.comment.status === 'open');
       pin.node.classList.toggle('open', pin.comment.id === openId);
       if (pin.mark) {
         pin.mark.style.display = shape ? 'block' : 'none';
@@ -725,6 +753,48 @@ export function startCommentLayer(): void {
     }
   }
 
+  /** The team, asked of the worker once; a list that could not be read is asked again the next time. */
+  async function loadPeople(): Promise<void> {
+    if (peopleAsked) return;
+    peopleAsked = true;
+    const answer = await send({ type: 'kai-comments-page', op: 'people' });
+    if (stopped) return;
+    if (!answer.ok || !answer.people) {
+      peopleAsked = false;
+      return;
+    }
+    people = answer.people;
+    if (!draftToPicked) draftTo = answer.to ?? null;
+    if (draft || openId) renderCard();
+  }
+
+  /**
+   * "For [teammate]": who a comment is for. `current` is a teammate's id or null; one who left the team is still
+   * shown by name. Nothing is drawn until the team is read, but who it is for in words.
+   */
+  function forRow(
+    current: { id: string; name: string } | null,
+    field: string,
+    onpick: (to: string | null) => void,
+  ): HTMLElement | null {
+    if (!people) {
+      return current ? h('div', { class: 'for' }, [h('span', { text: `${labels.forWho} ${current.name}` })]) : null;
+    }
+    const select = h('select', { class: 'who-for', 'aria-label': labels.forWho, disabled: busy });
+    select.dataset.field = field;
+    const option = (value: string, text: string) => {
+      const el = h('option', { value, text });
+      el.selected = value === (current?.id ?? '');
+      return el;
+    };
+    select.append(option('', labels.nobody));
+    for (const person of people)
+      select.append(option(person.id, person.me ? `${labels.me} · ${person.name}` : person.name));
+    if (current && !people.some(p => p.id === current.id)) select.append(option(current.id, current.name));
+    select.addEventListener('change', () => onpick(select.value || null));
+    return h('label', { class: 'for' }, [h('span', { text: labels.forWho }), select]);
+  }
+
   function renderCard(): void {
     const focused = (shadow.activeElement as HTMLElement | null)?.dataset.field ?? null;
     card.replaceChildren();
@@ -735,13 +805,19 @@ export function startCommentLayer(): void {
     }
     card.style.display = 'flex';
     const error = lastError ? h('p', { class: 'err', role: 'alert', text: lastError }) : null;
+    if (!people) void loadPeople();
 
     if (draft) {
       const box = area(labels.commentPlaceholder, draftText, v => (draftText = v));
       box.dataset.field = 'draft';
+      const picked = people?.find(p => p.id === draftTo) ?? null;
       card.append(
         h('div', { class: 'foot' }, [
           box,
+          forRow(picked, 'draft-for', to => {
+            draftTo = to;
+            draftToPicked = true;
+          }),
           error,
           h('div', { class: 'row' }, [
             h('span', { class: 'grow' }),
@@ -768,7 +844,10 @@ export function startCommentLayer(): void {
       reply.dataset.field = 'reply';
       card.append(
         h('div', { class: 'head' }, [
-          h('span', { class: `badge${done ? ' done' : ''}`, text: String(comment.number) }),
+          h('span', {
+            class: `badge${done ? ' done' : comment.forMe ? ' forme' : ''}`,
+            text: String(comment.number),
+          }),
           h('span', { class: 'who' }, [
             document.createTextNode(comment.author.name),
             h('span', { class: 'when', text: ` · ${day(comment.createdAt)}` }),
@@ -777,6 +856,7 @@ export function startCommentLayer(): void {
         ]),
         h('div', { class: 'scroll' }, [
           body,
+          forRow(comment.assignee, 'for', to => assign(comment.id, to)),
           pin?.state === 'moved' ? h('p', { class: 'note', text: labels.moved }) : null,
           pictureOf(comment),
           ...comment.replies.map(r =>
@@ -901,7 +981,17 @@ export function startCommentLayer(): void {
         busy = false;
         if (stopped) return;
         return change(
-          { type: 'kai-comments-page', op: 'create', pageUrl, pageTitle: document.title, anchor, excerpt, body, shot },
+          {
+            type: 'kai-comments-page',
+            op: 'create',
+            pageUrl,
+            pageTitle: document.title,
+            anchor,
+            excerpt,
+            body,
+            shot,
+            to: draftTo,
+          },
           () => {
             draft = null;
             draftText = '';
@@ -912,6 +1002,11 @@ export function startCommentLayer(): void {
       .then(() => {
         sending = false;
       });
+  }
+
+  /** Who a comment is for now; Command Center tells the teammate. */
+  function assign(id: string, to: string | null): void {
+    void change({ type: 'kai-comments-page', op: 'assign', id, to });
   }
 
   function sendReply(id: string): void {

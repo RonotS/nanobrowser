@@ -38,6 +38,8 @@
 //   GET  /__cc/page-review/<id>   the page a share link opens
 //   POST /__cc/reset              forgets every comment and link;  GET /__cc/state  what it holds
 //   POST /__cc/slow { ms }        a new comment takes that long to be kept, as on a real connection (0: at once)
+//   POST /__cc/from-teammate { pageUrl, pageTitle?, body, anchorOf? }   the teammate makes a comment and sends it to
+//                                 the person signed in (on the element of comment `anchorOf`, when named)
 //   POST /__posthog/i/v0/e/       a fake PostHog capture endpoint for analytics: records each event; answers 503 while
 //                                 failures are queued
 //   GET  /__posthog/events        the events it received, oldest first
@@ -391,7 +393,8 @@ async function handleLlm(req, res, path) {
 // to send to. Made-up people.
 const ME = { id: 'm-self', name: 'Casey Check' };
 const TEAM = [ME, { id: 'm-dev', name: 'Devon Builder' }];
-const cc = { comments: [], shares: [], made: 0 };
+/** `notices`: who Command Center would have told on Discord, and of which comments. */
+const cc = { comments: [], shares: [], notices: [], made: 0 };
 /** Each comment's own picture, by the comment's id (kept out of `cc`, which /__cc/state answers whole). */
 const ccPictures = new Map();
 /** How long a new comment takes to be kept (POST /__cc/slow): a real Command Center is a second away, not a millisecond. */
@@ -433,6 +436,7 @@ function ccView(c) {
       : null,
     mine: c.author.id === ME.id,
     forMe: c.assignee?.id === ME.id,
+    sentByMe: c.sentById === ME.id,
     replies: c.replies.map(r => ({ ...r, mine: r.author.id === ME.id })),
     canEdit: c.author.id === ME.id,
     canRemove: c.author.id === ME.id,
@@ -470,6 +474,7 @@ async function handleCommandCenter(req, res, url) {
   if (path === '/reset' && method === 'POST') {
     cc.comments.length = 0;
     cc.shares.length = 0;
+    cc.notices.length = 0;
     ccPictures.clear();
     ccSlowMs = 0;
     return send(res, 200, { ok: true });
@@ -480,6 +485,22 @@ async function handleCommandCenter(req, res, url) {
     return send(res, 200, { ok: true, ms: ccSlowMs });
   }
   if (path === '/state') return send(res, 200, cc);
+  if (path === '/from-teammate' && method === 'POST') {
+    const input = JSON.parse((await readBody(req)) || '{}');
+    const pageKey = ccPageKey(input.pageUrl);
+    if (!pageKey) return send(res, 400, { error: 'Name the page.' });
+    const teammate = TEAM[1];
+    const comment = ccComment(input, pageKey, teammate);
+    comment.anchor = cc.comments.find(c => c.id === input.anchorOf)?.anchor ?? null;
+    Object.assign(comment, {
+      assignee: ME,
+      sentById: teammate.id,
+      sentBy: teammate.name,
+      sentAt: new Date().toISOString(),
+    });
+    cc.comments.push(comment);
+    return send(res, 200, { ok: true, id: comment.id });
+  }
   if (path.startsWith('/page-review/')) {
     const share = cc.shares.find(s => s.id === path.split('/')[2]);
     if (!share) return send(res, 404, "<h1>This link doesn't open anything.</h1>");
@@ -511,7 +532,7 @@ async function handleCommandCenter(req, res, url) {
       return data({ comments: cc.comments.filter(c => c.pageKey === key).map(ccView), seesAll: false });
     }
     const status = url.searchParams.get('status');
-    const mine = cc.comments.filter(c => c.author.id === ME.id || c.assignee?.id === ME.id);
+    const mine = cc.comments.filter(c => c.author.id === ME.id || c.assignee?.id === ME.id || c.sentById === ME.id);
     return data({ comments: mine.filter(c => !status || c.status === status).map(ccView), seesAll: false });
   }
   if (rest.length === 0 && method === 'POST') {
@@ -519,34 +540,28 @@ async function handleCommandCenter(req, res, url) {
     if (ccSlowMs) await new Promise(r => setTimeout(r, ccSlowMs));
     const pageKey = ccPageKey(input.pageUrl);
     if (!pageKey || !String(input.body ?? '').trim()) return send(res, 400, { error: 'Write the comment first.' });
-    const comment = {
-      id: `c${++cc.made}`,
-      pageKey,
-      pageUrl: input.pageUrl,
-      pageTitle: input.pageTitle ?? '',
-      number: Math.max(0, ...cc.comments.filter(c => c.pageKey === pageKey).map(c => c.number)) + 1,
-      anchor: input.anchor ?? null,
-      excerpt: input.excerpt ?? '',
-      body: String(input.body).trim(),
-      status: 'open',
-      author: ME,
-      assignee: null,
-      sentBy: null,
-      sentAt: null,
-      doneBy: null,
-      doneAt: null,
-      createdAt: now(),
-      updatedAt: now(),
-      replies: [],
-      picture: null,
-    };
+    // Who it is for, picked in its box: checked before anything is kept, as Command Center does.
+    const to = input.to ? TEAM.find(m => m.id === input.to) : null;
+    if (input.to && !to) return send(res, 404, { error: 'That teammate is not on the active team.' });
+    const comment = ccComment(input, pageKey, ME);
+    if (to) ccAssign([comment], to);
     cc.comments.push(comment);
     return data({ comment: ccView(comment) }, 201);
   }
   if (rest[0] === 'pages') {
     const open = new Map();
     for (const c of cc.comments) if (c.status === 'open') open.set(c.pageKey, (open.get(c.pageKey) ?? 0) + 1);
-    return data({ pages: [...open].map(([key, n]) => ({ key, open: n })) });
+    // What was sent to the person: how many are open, and when the newest came from someone else.
+    const forMe = cc.comments.filter(c => c.status === 'open' && c.assignee?.id === ME.id);
+    const latest = forMe
+      .filter(c => c.sentAt && c.sentById !== ME.id)
+      .map(c => c.sentAt)
+      .sort()
+      .pop();
+    return data({
+      pages: [...open].map(([key, n]) => ({ key, open: n })),
+      forMe: { open: forMe.length, latest: latest ?? null },
+    });
   }
   if (rest[0] === 'people') return data({ people: TEAM.map(m => ({ ...m, me: m.id === ME.id })) });
   if (rest[0] === 'send' && method === 'POST') {
@@ -554,7 +569,7 @@ async function handleCommandCenter(req, res, url) {
     const to = TEAM.find(m => m.id === input.to);
     if (!to) return send(res, 400, { error: 'Pick a teammate.' });
     const rows = cc.comments.filter(c => (input.ids ?? []).includes(c.id));
-    for (const c of rows) Object.assign(c, { assignee: to, sentBy: ME.name, sentAt: now(), updatedAt: now() });
+    ccAssign(rows, to);
     return data({ comments: rows.map(ccView), to: to.name, discord: { posted: true, channel: '1-1-devon-b' } });
   }
   if (rest[0] === 'shares') {
@@ -631,6 +646,16 @@ async function handleCommandCenter(req, res, url) {
     if (typeof input.body === 'string') comment.body = input.body.trim();
     if (input.anchor) comment.anchor = input.anchor;
     if (typeof input.excerpt === 'string') comment.excerpt = input.excerpt;
+    // Who it is for now: anyone may change it; null or '' is no one.
+    if (input.to === null || input.to === '') {
+      Object.assign(comment, { assignee: null, sentById: null, sentBy: null, sentAt: null });
+    } else if (typeof input.to === 'string') {
+      const to = TEAM.find(m => m.id === input.to);
+      if (!to) return send(res, 404, { error: 'That teammate is not on the active team.' });
+      if (comment.assignee?.id !== to.id) ccAssign([comment], to);
+    } else if (input.to !== undefined) {
+      return send(res, 400, { error: "Say who the comment is for: a teammate's id, or nobody." });
+    }
     comment.updatedAt = now();
     return data({ comment: ccView(comment) });
   }
@@ -640,6 +665,40 @@ async function handleCommandCenter(req, res, url) {
     return data({ removed: true });
   }
   return send(res, 404, { error: 'unknown endpoint' });
+}
+
+/** A new comment by `author`, for no one yet. */
+function ccComment(input, pageKey, author) {
+  const at = new Date().toISOString();
+  return {
+    id: `c${++cc.made}`,
+    pageKey,
+    pageUrl: input.pageUrl,
+    pageTitle: input.pageTitle ?? '',
+    number: Math.max(0, ...cc.comments.filter(c => c.pageKey === pageKey).map(c => c.number)) + 1,
+    anchor: input.anchor ?? null,
+    excerpt: input.excerpt ?? '',
+    body: String(input.body ?? '').trim(),
+    status: 'open',
+    author,
+    assignee: null,
+    sentById: null,
+    sentBy: null,
+    sentAt: null,
+    doneBy: null,
+    doneAt: null,
+    createdAt: at,
+    updatedAt: at,
+    replies: [],
+    picture: null,
+  };
+}
+
+/** Comments sent to a teammate by the person signed in; the teammate is told (on Discord, in Command Center). */
+function ccAssign(rows, to) {
+  const at = new Date().toISOString();
+  for (const c of rows) Object.assign(c, { assignee: to, sentById: ME.id, sentBy: ME.name, sentAt: at, updatedAt: at });
+  if (rows.length && to.id !== ME.id) cc.notices.push({ to: to.id, ids: rows.map(c => c.id) });
 }
 
 function escapeHtml(s) {

@@ -152,6 +152,8 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           inputDisabled: input?.disabled ?? null,
           activityImages: document.querySelectorAll('[data-role="activity"] img').length,
           chipImages: document.querySelectorAll('[data-role="chips"] img').length,
+          // The rail's "something new" dots, by view.
+          fresh: [...document.querySelectorAll<HTMLElement>('[data-fresh]')].map(dot => dot.dataset.fresh ?? ''),
           // Icon buttons have no text, so their labels are read separately.
           buttons: [...document.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label')),
           // The open menu's box and the viewport's width, to see that it fits a narrow panel.

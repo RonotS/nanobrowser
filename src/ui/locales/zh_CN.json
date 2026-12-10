@@ -727,11 +727,13 @@
   "comments.hidePins": "隐藏页面上的图钉",
   "comments.showPins": "显示页面上的图钉",
   "comments.scope.page": "本页",
-  "comments.scope.mine": "我的",
+  "comments.scope.forMe": "给我的",
+  "comments.scope.fromMe": "我发出的",
   "comments.scope.all": "所有人",
   "comments.filter.open": "未完成",
   "comments.filter.done": "已完成",
   "comments.empty": "没有批注",
+  "comments.emptyForMe": "没有发给你的评论",
   "comments.signIn": "登录 Command Center 后即可使用批注。",
   "comments.failed": "没有成功，请重试。",
   "comments.refused.not-a-page": "此页面无法使用批注。",
@@ -749,6 +751,8 @@
   "comments.removeSure": "确认删除",
   "comments.notHere": "页面上现在找不到",
   "comments.sentTo": "给 {name}",
+  "comments.sentBy": "由 {name} 发送",
+  "comments.forNobody": "未发给任何人",
   "comments.replies": "{n} 条回复",
   "comments.sendTitle": "将 {n} 条发送给",
   "comments.person": "选择同事",
@@ -791,5 +795,8 @@
   "comments.picture": "批注 {n} 的截图",
   "comments.layer.rectangle": "矩形",
   "comments.layer.circle": "圆形",
-  "comments.layer.picture": "截图"
+  "comments.layer.picture": "截图",
+  "comments.layer.forWho": "给",
+  "comments.layer.nobody": "无人",
+  "comments.layer.me": "我"
 }

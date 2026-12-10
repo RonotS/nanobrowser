@@ -1,8 +1,13 @@
-// The Comments view's rules (tested): which comments a scope and a filter show, how they group by page, and the text a
-// comment becomes when it is handed to the chat. No React and no Chrome here.
+// The Comments view's rules (tested): which comments a scope and a filter show, how they group by page or by the
+// teammate they are for, and the text a comment becomes when it is handed to the chat. No React and no Chrome here.
 import type { PageComment } from '@src/store/page-comments';
 
-export type CommentScope = 'page' | 'mine' | 'all';
+/**
+ * This page's comments; the ones sent to the person (For me); the ones they made or sent on (From me); everyone's, for
+ * a role that sees all (Aaron 2026-12-09: "how will I receive the comments from Bashir … it should also be assigned
+ * to other people").
+ */
+export type CommentScope = 'page' | 'forMe' | 'fromMe' | 'all';
 export type CommentFilter = 'open' | 'done';
 
 /** Two lists as one, a comment once (the later list's copy wins), in their first order. */
@@ -22,6 +27,57 @@ export function commentsOfPage(pageKey: string | null, onPage: PageComment[], mi
     mine.filter(c => c.pageKey === pageKey),
     onPage.filter(c => c.pageKey === pageKey),
   ).sort((a, b) => a.number - b.number);
+}
+
+/**
+ * The comments a scope lists. `mine` is the person's own list from Command Center: what they made, what was sent to
+ * them and what they sent on (a Command Center from before leaves out the last).
+ */
+export function commentsOfScope(
+  scope: CommentScope,
+  pageKey: string | null,
+  lists: { onPage: PageComment[]; mine: PageComment[]; everyone: PageComment[] },
+): PageComment[] {
+  if (scope === 'page') return commentsOfPage(pageKey, lists.onPage, lists.mine);
+  if (scope === 'forMe') return lists.mine.filter(c => c.forMe);
+  if (scope === 'fromMe') return lists.mine.filter(c => c.mine || c.sentByMe === true);
+  return lists.everyone;
+}
+
+/** Whether a scope's list is grouped by the teammate each comment is for (else by page). */
+export const byPerson = (scope: CommentScope): boolean => scope === 'fromMe' || scope === 'all';
+
+export interface PersonGroup {
+  key: string;
+  /** Who the comments are for; null for the ones sent to no one. */
+  person: { id: string; name: string } | null;
+  /** They are for the person looking. */
+  me: boolean;
+  comments: PageComment[];
+}
+
+/**
+ * Comments by the teammate they are for: by name, the ones for no one last; within a teammate, a page's comments
+ * together, the page with the newest change first.
+ */
+export function groupByPerson(comments: PageComment[]): PersonGroup[] {
+  const groups = new Map<string, PersonGroup>();
+  for (const comment of comments) {
+    const key = comment.assignee?.id ?? '';
+    const group = groups.get(key);
+    if (group) group.comments.push(comment);
+    else {
+      groups.set(key, {
+        key,
+        person: comment.assignee ? { id: comment.assignee.id, name: comment.assignee.name } : null,
+        me: comment.assignee !== null && comment.forMe,
+        comments: [comment],
+      });
+    }
+  }
+  return [...groups.values()]
+    .sort((a, b) => (!a.person ? 1 : !b.person ? -1 : a.person.name.localeCompare(b.person.name)))
+    .map(group => ({ ...group, comments: groupByPage(group.comments).flatMap(page => page.comments) }));
 }
 
 export interface CommentGroup {
@@ -86,7 +142,7 @@ export function shortDay(iso: string, now = new Date()): string {
 export function commentText(comment: PageComment): string {
   return [
     `#${comment.number} (${comment.status}) on ${comment.on || 'the page'}: ${comment.body}`,
-    `  By ${comment.author.name}, ${shortDay(comment.createdAt)}${comment.assignee ? `; sent to ${comment.assignee.name}` : ''}`,
+    `  By ${comment.author.name}, ${shortDay(comment.createdAt)}${comment.assignee ? `; sent to ${comment.assignee.name}${comment.sentBy && comment.sentBy !== comment.author.name ? ` by ${comment.sentBy}` : ''}` : ''}`,
     ...comment.replies.map(r => `  Reply from ${r.author.name}: ${r.body}`),
     `  Comment id: ${comment.id}`,
   ].join('\n');
