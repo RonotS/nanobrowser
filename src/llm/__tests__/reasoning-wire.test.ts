@@ -154,7 +154,12 @@ describe('a refused field', () => {
 });
 
 describe('the reply', () => {
-  it('does not retry an error after reasoning streamed: the reply had started', async () => {
+  // A reply that had started is not asked again for an ordinary error, but one whose connection broke part way is
+  // (Command Center restarting for a deploy, Dec 8 2026): nothing of it was used.
+  it.each([
+    ['an error in the stream', new Error('bad chunk'), 1],
+    ['the network failing part way', new TypeError('network'), 3],
+  ])('after reasoning streamed, %s: the number of calls', async (_what, error, expected) => {
     let calls = 0;
     const model = {
       specificationVersion: 'v4',
@@ -172,7 +177,7 @@ describe('the reply', () => {
               controller.enqueue({ type: 'stream-start', warnings: [] });
               controller.enqueue({ type: 'reasoning-start', id: 'r' });
               controller.enqueue({ type: 'reasoning-delta', id: 'r', delta: 'thinking' });
-              controller.enqueue({ type: 'error', error: new TypeError('network') });
+              controller.enqueue({ type: 'error', error });
               controller.close();
             },
           }),
@@ -186,7 +191,7 @@ describe('the reply', () => {
       sleep: async () => undefined,
     });
     expect(result.finish).toBe('error');
-    expect(calls).toBe(1);
+    expect(calls).toBe(expected);
   });
 
   it('records reasoning tokens in the usage', async () => {

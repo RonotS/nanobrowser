@@ -118,6 +118,51 @@ describe('streamTurn', () => {
     expect(result.attempts).toBe(1);
   });
 
+  it('asks again from the start when a reply is cut off part way, and takes back what was shown', async () => {
+    // What the SDK reports when the stream breaks after a 200: Command Center restarting for a deploy (Dec 8 2026).
+    const cut = new APICallError({
+      message: 'Failed to process successful response',
+      url: 'https://example.test',
+      requestBodyValues: {},
+      statusCode: 200,
+    });
+    const scripted = new ScriptedModel([{ text: 'half an ans', streamError: cut }, { text: 'the whole answer' }]);
+    const shown: string[] = [];
+    let text = '';
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      sleep: noSleep,
+      onTextDelta: delta => shown.push((text += delta)),
+      onRestart: () => shown.push((text = '')),
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.text).toBe('the whole answer');
+    expect(result.attempts).toBe(2);
+    expect(shown[0]).toBe('half an ans');
+    expect(shown).toContain('');
+    expect(shown.at(-1)).toBe('the whole answer');
+  });
+
+  it('gives up on a reply cut off on every attempt', async () => {
+    const cut = new APICallError({
+      message: 'Failed to process successful response',
+      url: 'https://example.test',
+      requestBodyValues: {},
+      statusCode: 200,
+    });
+    const scripted = new ScriptedModel(() => ({ text: 'x', streamError: cut }));
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      sleep: noSleep,
+    });
+    expect(result.finish).toBe('error');
+    expect(result.attempts).toBe(3);
+  });
+
   it('passes on the arguments of the asked-for tools as they stream, and only theirs', async () => {
     const scripted = new ScriptedModel([
       {

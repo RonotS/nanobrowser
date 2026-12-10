@@ -3,6 +3,7 @@
 // read) and `command_center_action` (tools that change something, which ask the user first in Ask mode). Two tools
 // rather than one, so a call's kind is known from its name alone, as for every other tool.
 import type { AgentTool } from './tools';
+import { safeEnd } from '@src/llm/well-formed';
 import { argumentLines, FIND_PAGE, firstSentence, HOW_TO_VIDEO, signature } from '@src/store/command-center-tools';
 
 // The words a tool is described in are the voice agent's too (the side panel may not import this folder).
@@ -154,8 +155,10 @@ export function strayAddress(url: string, apps: AppRoutes[] | undefined): string
  * One page of a long Command Center answer, with how to read on. `from` past the end gives the last page's note.
  */
 export function pageOfResult(text: string, from: number, callName: string): string {
-  const start = Number.isFinite(from) && from > 0 ? Math.min(Math.floor(from), text.length) : 0;
-  const end = Math.min(text.length, start + CC_RESULT_PAGE);
+  const asked = Number.isFinite(from) && from > 0 ? Math.min(Math.floor(from), text.length) : 0;
+  // A page never starts or ends inside an emoji: half of one made the model refuse the chat (src/llm/well-formed.ts).
+  const start = safeEnd(text, asked);
+  const end = safeEnd(text, Math.min(text.length, start + CC_RESULT_PAGE));
   if (start === 0 && end === text.length) return text;
   const note =
     end < text.length

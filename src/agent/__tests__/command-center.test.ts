@@ -343,6 +343,22 @@ describe('a long Command Center answer', () => {
     }
     expect(read).toBe(text);
   });
+
+  it('never ends a page inside an emoji, and reads on from there with nothing lost', () => {
+    // Marlon's chat (Dec 8 2026): an emoji across the 24,000th character left half of it in the page, and the model
+    // refused every later request of the chat.
+    const text = `${'x'.repeat(CC_RESULT_PAGE - 1)}\u{1F642} after${'y'.repeat(CC_RESULT_PAGE)}`;
+    const first = pageOfResult(text, 0, CC_READ);
+    const body = first.slice(0, first.lastIndexOf('\n… this is'));
+    expect(body).toBe('x'.repeat(CC_RESULT_PAGE - 1));
+    expect(body).not.toMatch(/[\uD800-\uDBFF]$/);
+    const from = Number(first.match(/"from": (\d+)\.$/)?.[1]);
+    expect(from).toBe(CC_RESULT_PAGE - 1);
+    const second = pageOfResult(text, from, CC_READ);
+    expect(second.startsWith('\u{1F642} after')).toBe(true);
+    // A `from` the model makes up inside the emoji starts at its first half.
+    expect(pageOfResult(text, CC_RESULT_PAGE, CC_READ).startsWith('\u{1F642}')).toBe(true);
+  });
 });
 
 // Aaron 2026-12-02: the voice model made up pages, buttons and steps when it wrote the browser's instructions. Now it

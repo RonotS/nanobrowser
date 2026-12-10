@@ -184,6 +184,11 @@ export class RunManager {
   readonly comments: PageComments;
   /** Messages typed while the agent works: one queue per conversation, in the worker. */
   #queues = new Map<string, QueuedMessage[]>();
+  /**
+   * Conversations whose run has ended but is still closing (saving, detaching): a message queued now is sent by the
+   * close itself. Once a run is neither working nor closing, a message that reaches the queue is sent at once.
+   */
+  #closing = new Set<string>();
   /** App notes for a working run, taken at its next turn (a helper's result for the main agent). */
   #notes = new Map<string, string[]>();
   /** The open panels, for what goes to one tab's panel only (a selection). */
@@ -613,6 +618,11 @@ export class RunManager {
         queue.push({ id: command.id, text: command.text, attachments: [], at: new Date().toISOString() });
         this.#queues.set(command.conversationId, queue);
         this.#emitQueue(command.conversationId);
+        // The run ended between the panel's send and now: nothing would take the message, and it waited under "Sent
+        // when the current action finishes" for good (Marlon, Dec 9 2026). It goes now, as the next message.
+        if (!this.#runs.has(command.conversationId) && !this.#closing.has(command.conversationId)) {
+          await this.#sendQueued(command.conversationId);
+        }
         return;
       }
       case 'unqueue': {
@@ -1992,6 +2002,7 @@ export class RunManager {
         record.outcome = 'failed';
         await this.#setStatus(record, 'failed', message);
       } finally {
+        this.#closing.add(conversationId);
         runEnded(record, end ?? {});
         // The conversation goes to Command Center's history (Assistant → Bash AI chats) as it now stands.
         void this.saveHistory(conversationId);
@@ -2010,8 +2021,13 @@ export class RunManager {
         await this.#closeSession(conversationId);
         // A helper's end goes to its main chat: the card, and the result for the main agent.
         if (conversation.helperOf) await this.#helperNews(conversationId, record.status).catch(() => undefined);
-        // A message queued as the run was ending is sent now, as the next message. Stop gave the queue back already.
+        // A message queued as the run was ending is sent now, as the next message. Stop gave the queue back already;
+        // one that came after Stop goes back to the composer the same way. From here a queued message is sent at once.
+        this.#closing.delete(conversationId);
         if (!controller.signal.aborted) await this.#sendQueued(conversationId);
+        else if (this.#queues.get(conversationId)?.length) {
+          this.#emitQueue(conversationId, this.#queues.get(conversationId)?.splice(0) ?? []);
+        }
         // `/compact` that reached the run after its last turn is done now.
         if (loopRef?.compactionPending && !this.#runs.has(conversationId)) await this.#compact(conversationId);
         // A temporary chat whose panel closed while it ran goes now.

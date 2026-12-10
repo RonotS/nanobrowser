@@ -6,6 +6,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogle } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModel } from 'ai';
+import { wellFormedFetch } from './well-formed';
 
 export type ProviderKind =
   'anthropic' | 'openai' | 'gemini' | 'openai-compatible' | 'ollama' | 'lmstudio' | 'openrouter' | 'bedrock';
@@ -154,7 +155,8 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
 
 export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const { kind, modelName, apiKey } = spec;
-  const fetch = options.fetch;
+  // Every request leaves without half a character in it (src/llm/well-formed.ts).
+  const fetch = wellFormedFetch(options.fetch);
   switch (kind) {
     case 'anthropic': {
       const anthropic = createAnthropic({
@@ -214,7 +216,7 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
     }
     default: {
       // Ollama, LM Studio, OpenRouter and any other OpenAI-compatible server: chat completions at the base URL.
-      const accounting = kind === 'openrouter' ? usageAccounting(fetch ?? globalThis.fetch) : null;
+      const accounting = kind === 'openrouter' ? usageAccounting(fetch) : null;
       const openai = createOpenAI({
         apiKey: apiKey || kind,
         baseURL: openAICompatibleBaseUrl(kind, spec.baseUrl),

@@ -68,6 +68,21 @@ export function isRetryable(error: unknown): boolean {
   return unwrapped instanceof TypeError;
 }
 
+/**
+ * A reply cut off after the server had begun to answer: the SDK's "Failed to process successful response" (a status
+ * in the 200s, the body failing as it was read), or the network failing (fetch's TypeError). The same request can be
+ * sent again: nothing of the reply was used.
+ */
+export function isBrokenStream(error: unknown): boolean {
+  const unwrapped = unwrapError(error);
+  if (unwrapped instanceof Error && unwrapped.name === 'AbortError') return false;
+  if (APICallError.isInstance(unwrapped)) {
+    const status = unwrapped.statusCode;
+    return status !== undefined && status >= 200 && status < 300;
+  }
+  return unwrapped instanceof TypeError;
+}
+
 /** The delay a `Retry-After` (seconds or a date) or `retry-after-ms` header asks for, in milliseconds. */
 export function retryAfterMs(error: unknown, now = Date.now()): number | undefined {
   const unwrapped = unwrapError(error);
@@ -89,4 +104,49 @@ export function isOriginRefused(error: unknown): boolean {
   const unwrapped = unwrapError(error);
   if (unwrapped instanceof TypeError) return true;
   return getApiCallStatusCode(unwrapped) === 403;
+}
+
+/**
+ * What a person reads when a model call fails: one plain sentence for the failures the team has met, Command Center's
+ * own words when it refused, and otherwise the provider's message without its JSON body (Aaron, Dec 9 2026, after
+ * "The request body is not valid JSON: unexpected end of hex escape at line 1 column 765283 {"type":"error",…}": make
+ * the error messages readable). The full text stays in the worker's console.
+ */
+export function plainError(message: string, status?: number, network?: boolean): string {
+  const jsonAt = message.indexOf('{');
+  const words = (jsonAt > 0 ? message.slice(0, jsonAt) : message).trim() || message.trim();
+  const own = commandCenterWords(jsonAt >= 0 ? message.slice(jsonAt) : '');
+  if (own) return own;
+  if (/not valid JSON|hex escape|surrogate|invalid unicode/i.test(message)) {
+    return "The model couldn't read this chat's last request. Send your message again. If the same thing happens, start a new chat and tell a developer.";
+  }
+  if (network || /Failed to process successful response|network error|Failed to fetch/i.test(message)) {
+    return 'The connection to Command Center dropped while the answer was coming in, and asking again did not work. Send your message again in a moment.';
+  }
+  if (/credit balance|insufficient[_ ]quota|billing/i.test(message)) {
+    return "The company's account with the model provider is out of credit. Tell a developer.";
+  }
+  if (status === 529 || /overloaded/i.test(message)) {
+    return 'The model is overloaded right now. Wait a minute, then send your message again.';
+  }
+  if (status === 429 || /rate[_ ]?limit/i.test(message)) {
+    return 'The model is getting too many requests right now. Wait a minute, then send your message again.';
+  }
+  if (status !== undefined && status >= 500) {
+    return "The model's server had a problem. Send your message again in a moment.";
+  }
+  return words;
+}
+
+/** Command Center's own refusal (`{"error":{"type":"command_center_error","message":…}}`), already in plain words. */
+function commandCenterWords(body: string): string | undefined {
+  if (!body) return undefined;
+  try {
+    const json = JSON.parse(body) as { error?: { type?: unknown; message?: unknown } };
+    return json.error?.type === 'command_center_error' && typeof json.error.message === 'string'
+      ? json.error.message
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

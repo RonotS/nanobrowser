@@ -1,12 +1,14 @@
 // One streaming model call per turn, with no automatic tool execution: the loop runs the tools itself. Retries are
 // ours: rate limits, server errors and network failures get exponential backoff with jitter, honour Retry-After, and
 // stop after 3 attempts. Once text has streamed, an error ends the turn with a message rather than retrying (pi-ai's
-// model). The model's reasoning parts are read and discarded: no reasoning is stored or sent back.
+// model), except a reply cut off part way (`isBrokenStream`: Command Center restarting for a deploy, or the connection
+// dropping), which is asked again from the start after `onRestart` takes back what was shown. The model's reasoning
+// parts are read and discarded: no reasoning is stored or sent back.
 import { jsonSchema, streamText, tool } from 'ai';
 import type { JSONSchema7, ModelMessage, ToolSet } from 'ai';
 import type { ChatModel } from './providers';
 import type { WireEffort } from './catalogue';
-import { errorText, getApiCallStatusCode, isRetryable, retryAfterMs, unwrapError } from './errors';
+import { errorText, getApiCallStatusCode, isBrokenStream, isRetryable, retryAfterMs, unwrapError } from './errors';
 import { MIN_OUTPUT_LIMIT, OUTPUT_LIMIT_NAMES } from './catalogue';
 import { isContextOverflow, statedContextLimit } from './overflow';
 import { withSlot } from './limiter';
@@ -108,6 +110,11 @@ export interface TurnRequest {
    * written). Once one has been passed on, an error ends the turn rather than retrying, as with text.
    */
   onToolInput?: { tools: readonly string[]; update(input: StreamingToolInput): void };
+  /**
+   * A reply cut off part way is asked again from the start: what `onTextDelta` and `onToolInput` passed on of it is to
+   * be taken back. Its tool calls never ran: the loop runs a reply's calls only once it has ended well.
+   */
+  onRestart?: () => void;
   retry?: RetryPolicy;
   /** For tests: how a retry waits. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -366,6 +373,16 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       messages = stripped;
       imagesDropped = true;
       attempt--;
+      continue;
+    }
+    // Cut off part way (Dec 8 2026: two of Marlon's answers ended "Failed to process successful response" when Command
+    // Center restarted for a deploy): asked again from the start, the new server answering.
+    if (attempt < policy.attempts && isBrokenStream(failure)) {
+      if (started) request.onRestart?.();
+      await sleep(backoffMs(attempt, policy, failure), request.signal);
+      if (request.signal?.aborted) {
+        return { text: '', toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
+      }
       continue;
     }
     if (!started && attempt < policy.attempts && isRetryable(failure)) {
