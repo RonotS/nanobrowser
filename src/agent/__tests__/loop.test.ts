@@ -304,6 +304,8 @@ describe('the loop', () => {
     const second = scripted.calls[1].prompt.at(-1) as { role: string; content: Array<{ text?: string }> };
     expect(second.role).toBe('user');
     expect(JSON.stringify(second.content)).toContain('Use the second address instead');
+    // A question sent while it worked is answered in a part of its own, so it does not look skipped.
+    expect(JSON.stringify(second.content)).toContain('while you were working');
   });
 });
 

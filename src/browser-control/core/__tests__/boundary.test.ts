@@ -86,6 +86,13 @@ describe('the wrapper corpus', () => {
     for (const label of LABELS) expect(q.toLowerCase()).not.toContain(label.toLowerCase());
   });
 
+  it('never cuts an emoji in half (Dec 8 2026: half of one made the model refuse the chat)', () => {
+    const text = `${'x'.repeat(9)}\u{1F642}${'y'.repeat(20)}`;
+    const cut = cutText(text, 10, '… cut');
+    expect(cut).toBe(`${'x'.repeat(9)}\n… cut`);
+    expect(cutText(text, 11, '… cut')).toBe(`${'x'.repeat(9)}\u{1F642}\n… cut`);
+  });
+
   it('keeps the end marker through a cut at any length', () => {
     const page = untrusted(NONCE, 'x'.repeat(500) + '\n' + 'y'.repeat(500), { source: { site: 'a.example' } });
     const text = `click · button «Go» · dispatched\neffect: changed\n${page}\npending dialog: alert «hi»`;

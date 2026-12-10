@@ -1,6 +1,6 @@
 // One run of the agent in a conversation. `runChat` has no tools: one model call, its reply written as a message entry.
 // Chrome is reached only through what is passed in.
-import { streamTurn } from '@src/llm';
+import { plainError, streamTurn } from '@src/llm';
 import type { ChatModel, LearntFacts, ModelProfile, ReasoningEffort, TurnResult, WireEffort } from '@src/llm';
 import { requestOutputLimit, wireEffort } from '@src/llm/profiles';
 import { activeBranch, appendEntry, newId } from '@src/store/conversations';
@@ -102,13 +102,20 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
       text += delta;
       emit({ type: 'message_update', id, text, answer: true });
     },
+    // Cut off part way and asked again: the reply starts over.
+    onRestart: () => {
+      text = '';
+      emit({ type: 'message_update', id, text, answer: true });
+    },
   });
   learnFrom(model, result);
   const usage: Usage = result.usage ? { ...ZERO_USAGE, ...result.usage } : ZERO_USAGE;
   let end: RunEnd;
   if (result.finish === 'aborted') end = { status: 'stopped', usage, turns: 1 };
-  else if (result.error) end = { status: 'failed', outcome: 'failed', reason: result.error.message, usage, turns: 1 };
-  else end = { status: 'done', outcome: 'success', usage, turns: 1 };
+  else if (result.error) {
+    const { message, status, network } = result.error;
+    end = { status: 'failed', outcome: 'failed', reason: plainError(message, status, network), usage, turns: 1 };
+  } else end = { status: 'done', outcome: 'success', usage, turns: 1 };
   // The reply is kept, partial text included, unless nothing streamed.
   if (result.text) {
     const entry = await appendEntry(

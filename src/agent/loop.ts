@@ -2,7 +2,7 @@
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
-import { partialStringField, requestOutputLimit, streamTurn } from '@src/llm';
+import { partialStringField, plainError, requestOutputLimit, streamTurn } from '@src/llm';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
 import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
@@ -40,6 +40,10 @@ export const RESULT_CAP = 8_000;
  * and the churn list arrived cut, and the agent went to read them off the screen instead (Aaron, Nov 25–26).
  */
 export const CC_RESULT_CAP = CC_RESULT_PAGE + 2_000;
+
+/** After messages the user sent while the run worked. */
+export const STEERING_NOTE =
+  'the user sent what is above this note while you were working. Where it changes the current job, follow it. Answer each separate question in it in your final answer too, in a part of its own that starts with what was asked, so none looks skipped.';
 
 /** The run's stop when the context no longer fits (step 4 of context management). */
 export const CONTEXT_LIMIT =
@@ -885,7 +889,10 @@ export class AgentLoop {
         }
         if (reply.error) {
           const { message, ...providerError } = reply.error;
-          return this.#end({ status: 'failed', outcome: 'failed', reason: message, cause: 'provider', providerError });
+          // The person reads plain words; the provider's own text stays in the worker's console.
+          console.warn('[agent] the model call failed:', message);
+          const reason = plainError(message, providerError.status, providerError.network);
+          return this.#end({ status: 'failed', outcome: 'failed', reason, cause: 'provider', providerError });
         }
         // A reply that spent its whole allowance reasoning ends the turn as an error, not a silent success.
         if (reply.finish === 'length' && !reply.text && !reply.toolCalls.length) {
@@ -925,6 +932,9 @@ export class AgentLoop {
       const entry = await this.writer.userMessage(text);
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }
+    // A question sent while the run worked was answered inside one long answer about something else, and looked
+    // skipped: Marlon asked it again three seconds later (Dec 8 2026).
+    if (texts.length) await this.writer.appNote(STEERING_NOTE);
     // Never the user's words, so app notes: the panel shows the helper's own card instead.
     for (const text of this.options.takeNotes?.() ?? []) await this.writer.appNote(text);
   }
@@ -984,6 +994,15 @@ export class AgentLoop {
         if (!summaryCall) emit({ type: 'message_update', id, text });
       },
       onToolInput: { tools: [DONE_TOOL.name], update: showSummary },
+      // The reply was cut off part way and is asked again: what the panel showed of it goes.
+      onRestart: () => {
+        text = '';
+        emit({ type: 'message_update', id, text });
+        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '', answer: true });
+        this.#summaryId = '';
+        summaryCall = '';
+        summary = '';
+      },
     });
     learnFrom(model, reply);
     if (reply.reasoningDropped) await this.#noteDropped();

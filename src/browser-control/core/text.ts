@@ -97,8 +97,10 @@ export function untrusted(
  * the end marker, and the hint follows it as the tool's own line. A cut inside an opening marker's line drops the
  * whole boundary from there.
  */
-export function cutText(text: string, max: number, hint: string): string {
-  if (text.length <= max) return text;
+export function cutText(text: string, full: number, hint: string): string {
+  if (text.length <= full) return text;
+  // Never inside an emoji: half of one made the model refuse every later request of the chat (Dec 8 2026).
+  const max = wholeCharacterEnd(text, full);
   const begin = /<<<page-content ([0-9a-f]+)[^\n]*>>>/g;
   let match: RegExpExecArray | null;
   while ((match = begin.exec(text))) {
@@ -119,6 +121,14 @@ export function cutText(text: string, max: number, hint: string): string {
     }
   }
   return `${text.slice(0, max)}\n${hint}`;
+}
+
+/** `end`, or one less when it falls between the two halves of one character (an emoji is two UTF-16 units). */
+function wholeCharacterEnd(text: string, end: number): number {
+  if (end <= 0 || end >= text.length) return end;
+  const before = text.charCodeAt(end - 1);
+  const after = text.charCodeAt(end);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? end - 1 : end;
 }
 
 export function errorLine(error: ProtocolError): string {
