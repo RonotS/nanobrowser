@@ -47,7 +47,7 @@ class FakeTimers implements Timers {
 }
 
 /** The call, as the flow sees it: what the voice was given, and when it last spoke and heard. */
-function setup(view: Partial<FlowView> = {}) {
+function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}) {
   const timers = new FakeTimers();
   const said: Array<{ d: string | null; text: string }> = [];
   const notes: Array<{ d: string | null; text: string }> = [];
@@ -55,12 +55,17 @@ function setup(view: Partial<FlowView> = {}) {
   const answers: Array<{ id: string; text: string }> = [];
   const dropped: number[] = [];
   const saved: string[] = [];
+  /** Each time the voice was stopped (`stopSpeaking`), and why. */
+  const silenced: string[] = [];
   let stops = 0;
+  // The microphone is not measured (talk undefined) unless a test says what it picked up.
   const activity: {
     spokeAt: number;
     heardAt: number;
-    talk: { from: number; to: number; voiced: number } | null;
-  } = { spokeAt: 0, heardAt: 0, talk: null };
+    talk?: { from: number; to: number; voiced: number; over?: boolean } | null;
+  } = { spokeAt: 0, heardAt: 0 };
+  /** The voice's own transcript, when a test has one (`opts.transcript`). */
+  const spoken: Array<{ at: number; text: string }> = [];
   const state: FlowView = {
     status: 'idle' as FlowView['status'],
     question: null,
@@ -76,6 +81,16 @@ function setup(view: Partial<FlowView> = {}) {
     setBusy: () => undefined,
     activity: () => activity,
     dropHeard: (endMs: number) => dropped.push(endMs),
+    stopSpeaking: (why: string) => silenced.push(why),
+    ...(opts.transcript
+      ? {
+          spokenSince: (at: number) =>
+            spoken
+              .filter(x => x.at >= at)
+              .map(x => x.text)
+              .join(' '),
+        }
+      : {}),
   };
   const flow = new CallFlow(
     () => voice,
@@ -120,6 +135,8 @@ function setup(view: Partial<FlowView> = {}) {
     answers,
     dropped,
     saved,
+    silenced,
+    spoken,
     stops: () => stops,
     activity,
     state,
@@ -131,6 +148,17 @@ function setup(view: Partial<FlowView> = {}) {
 }
 
 const DIALER = "Yesterday's dialer: 236 calls, 2 booked. Robin made most of the calls and booked both.";
+/** An answer in the shape of Aaron's of Dec 10: the outcome in a paragraph of its own, then the details. */
+const OUTCOME =
+  "Yes, it happened. Sam held Harbor Tile's onboarding call yesterday at 12:31 PM Central. It ran for about an hour, and Jordan joined from Harbor Tile.";
+const ANSWER = [
+  OUTCOME,
+  '',
+  '**Details:**',
+  '- **The recording:** Harbor Tile Onboarding Call, 59 minutes, filed under the client. Only Sam and Jordan were on it.',
+  '- **Why the board still says "Waiting on CSM":** two CSM steps are still open on the card: the launch date and the ad account check.',
+  '- **What comes next:** once both are ticked, the card moves to Creative on its own and the scripts are written overnight.',
+].join('\n');
 
 describe('asking how the work is going', () => {
   // Dec 3 09:34: "What's the update on the first one" while the main agent worked. GPT-Live did not hand it over and
@@ -501,10 +529,246 @@ describe('one piece at a time', () => {
     c.speak(2_000);
     c.hear('Stop.');
     c.flow.passOn({ id: 'd3', text: 'Stop.' });
-    expect(c.said.at(-1)).toEqual({ d: 'd3', text: 'Okay.' });
+    expect(c.silenced).toEqual(['stop']);
+    // "Okay." once the voice is quiet, on the hand-over of the stop, and once.
     c.speak();
     c.ticks(20_000);
+    expect(c.said.at(-1)).toEqual({ d: 'd3', text: 'Okay.' });
     expect(c.said).toHaveLength(reads + 1);
+  });
+});
+
+// Aaron 2026-12-10, on a call about a client's onboarding: "All right, stop" 43 s into an answer, and it read on (the
+// words were taken for "uh huh"). He could not interrupt it.
+describe('stopping the voice', () => {
+  /** An answer being read: the main agent's, the outcome and "Want the details?" given to the voice. */
+  function reading() {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Was the onboarding call held?' });
+    c.status('running');
+    c.status('done', { lastReply: ANSWER });
+    c.speak(1_000);
+    return c;
+  }
+
+  it('stops at "All right, stop" while it is still being heard, and says "Okay." once the voice is quiet', () => {
+    const c = reading();
+    c.flow.hearing('All right,', 'you-3');
+    expect(c.silenced).toEqual([]);
+    c.flow.hearing('All right, stop.', 'you-3');
+    expect(c.silenced).toEqual(['stop']);
+    const given = c.said.length;
+    // The rest of the words, and GPT-Live's own few words while it is turned off: nothing is said over them.
+    c.flow.hearing('All right, stop.', 'you-3');
+    c.speak(500);
+    c.flow.tick();
+    expect(c.said).toHaveLength(given);
+    c.ticks(1_500);
+    expect(c.said.at(-1)).toEqual({ d: 'd1', text: 'Okay.' });
+    // The finished sentence and a late hand-over of it: no second "Okay.", and its words are dropped.
+    c.hear('All right, stop.', 8_000);
+    c.flow.passOn({ id: 'd2', text: 'All right, stop.' });
+    c.ticks(5_000);
+    expect(c.said.filter(s => s.text === 'Okay.')).toHaveLength(1);
+    expect(c.dropped).toEqual([8_000]);
+    expect(c.sent).toEqual(['Was the onboarding call held?']);
+    expect(c.stops()).toBe(0);
+  });
+
+  it('stops for a question asked over it, with no reply, and the question goes to the main agent', () => {
+    const c = reading();
+    c.flow.hearing('Wait', 'you-3');
+    expect(c.silenced).toEqual(['over']);
+    c.flow.hearing('Wait, which of them is approved?', 'you-3');
+    expect(c.silenced).toEqual(['over']);
+    // The finished sentence: not stopped again, which would cut off GPT-Live answering it.
+    const now = c.timers.now();
+    c.activity.talk = { from: now - 2_500, to: now - 500, voiced: 2_000, over: true };
+    c.speak(1_500);
+    c.hear('Wait, which of them is approved?');
+    expect(c.silenced).toEqual(['over']);
+    c.flow.passOn({ id: 'd2', text: 'Wait, which of them is approved?' });
+    c.ticks(5_000);
+    expect(c.sent.at(-1)).toBe('Wait, which of them is approved?');
+    expect(c.said.some(s => s.text === 'Okay.')).toBe(false);
+  });
+
+  it('takes three words that ask something as talking over it, and goes on for "uh huh" and "okay, makes sense"', () => {
+    const c = reading();
+    for (const t of ['Uh huh.', 'Okay.', 'Okay, makes sense.', 'Yeah, right.']) c.flow.hearing(t, `you-${t}`);
+    c.flow.hearing('Okay so', 'you-9');
+    expect(c.silenced).toEqual([]);
+    c.flow.hearing('Okay so who joined', 'you-9');
+    expect(c.silenced).toEqual(['over']);
+  });
+
+  it('takes "Yes, go ahead" after "Want the details?" as a yes, also once the voice has finished asking', () => {
+    const c = reading();
+    c.ticks(1_500);
+    c.flow.hearing('Yes, go ahead', 'you-3');
+    expect(c.silenced).toEqual([]);
+    c.hear('Yes, go ahead.');
+    c.timers.advance(OWN_WAIT_MS);
+    expect(c.said.at(-1)?.text.startsWith('Details: The recording: Harbor Tile')).toBe(true);
+    expect(c.sent).toHaveLength(1);
+  });
+
+  it('does not take the late words of a request said before the answer came for talking over the answer', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Kindly open those in separate tabs' });
+    c.status('running');
+    const done = c.timers.now();
+    c.activity.talk = { from: done - 4_000, to: done, voiced: 3_500 };
+    c.timers.advance(2_000);
+    c.status('done', { lastReply: ANSWER });
+    c.flow.hearing('the scripts for the ads and also the folder for the media', 'you-1');
+    expect(c.silenced).toEqual([]);
+    // Talking again after the answer was given is.
+    c.speak(1_000);
+    c.activity.talk = { from: c.timers.now() - 600, to: c.timers.now(), voiced: 600 };
+    c.flow.hearing('Wait, which one', 'you-2');
+    expect(c.silenced).toEqual(['over']);
+  });
+
+  it('does not take "Hold on, what about Harbor Tile?" for a stop: no "Okay.", and the question is passed on', () => {
+    const c = reading();
+    c.speak(2_000);
+    c.hear('Hold on, what about Harbor Tile?');
+    expect(c.silenced).toEqual(['over']);
+    c.flow.passOn({ id: 'd2', text: 'Hold on, what about Harbor Tile?' });
+    c.ticks(5_000);
+    expect(c.said.some(s => s.text === 'Okay.')).toBe(false);
+    expect(c.sent.at(-1)).toBe('Hold on, what about Harbor Tile?');
+  });
+
+  it('drops its "Okay." when the sentence goes on past the stop', () => {
+    const c = reading();
+    c.flow.hearing('Stop.', 'you-3');
+    c.flow.hearing('Stop. What about Harbor Tile?', 'you-3');
+    expect(c.silenced).toEqual(['stop', 'over']);
+    c.ticks(5_000);
+    expect(c.said.some(s => s.text === 'Okay.')).toBe(false);
+  });
+
+  it('stops the work too when "stop" comes over a progress line, and says "Stopped." once', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Open the onboarding board.' });
+    c.status('running');
+    c.ticks(FIRST_PROGRESS_MS + 1_000);
+    expect(c.said).toHaveLength(1);
+    c.speak(1_000);
+    c.flow.hearing('Stop', 'you-2');
+    expect(c.stops()).toBe(1);
+    c.flow.passOn({ id: 'd2', text: 'Stop' });
+    c.status('stopped');
+    c.ticks(5_000);
+    expect(c.said.filter(s => s.text === 'Stopped.')).toEqual([{ d: 'd2', text: 'Stopped.' }]);
+  });
+
+  it('stops talking at the button, with no reply, and the work goes on', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Open the onboarding board.' });
+    c.status('running');
+    c.ticks(FIRST_PROGRESS_MS + 1_000);
+    c.speak(1_000);
+    c.flow.stopTalking();
+    expect(c.silenced).toEqual(['stop']);
+    c.ticks(5_000);
+    expect(c.said).toHaveLength(1);
+    expect(c.stops()).toBe(0);
+    c.status('done', { lastReply: 'The board is open.' });
+    expect(c.said.at(-1)).toEqual({ d: 'd1', text: 'The board is open.' });
+  });
+
+  it('stops when the person talked over the sound, even when the piece looked finished after GPT-Live\'s "Sure."', () => {
+    const c = reading();
+    // "Sure." and a pause: taken for the end of the piece (no transcript here), and a while ago.
+    c.ticks(8_000);
+    const now = c.timers.now();
+    c.activity.talk = { from: now - 1_500, to: now - 200, voiced: 1_200, over: false };
+    c.flow.hearing('All right, stop.', 'you-4');
+    expect(c.silenced).toEqual([]);
+    c.activity.talk = { from: now - 1_500, to: now - 200, voiced: 1_200, over: true };
+    c.flow.hearing('All right, stop.', 'you-5');
+    expect(c.silenced).toEqual(['stop']);
+  });
+
+  it("takes a piece as said only once its last words are in the voice's transcript", () => {
+    const c = setup({}, { transcript: true });
+    c.flow.passOn({ id: 'd1', text: 'Read me the weekly numbers' });
+    c.status('running');
+    c.status('done', { lastReply: LONG });
+    c.speak();
+    c.spoken.push({ at: c.timers.now(), text: c.said[0].text });
+    c.ticks(1_000);
+    c.flow.passOn({ id: 'd2', text: 'Read it all back' });
+    const given = c.said.length;
+    // "Sure." and a pause of 3 s before it reads: not the end of the piece.
+    c.spoken.push({ at: c.timers.now(), text: 'Sure.' });
+    c.speak(500);
+    c.ticks(3_000);
+    expect(c.said).toHaveLength(given);
+    c.spoken.push({ at: c.timers.now(), text: c.said[given - 1].text });
+    c.speak(1_000);
+    c.ticks(1_000);
+    expect(c.said).toHaveLength(given + 1);
+  });
+
+  it('holds the next piece back while the person talks over the one being said', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Read me the weekly numbers' });
+    c.status('running');
+    c.status('done', { lastReply: LONG });
+    c.flow.passOn({ id: 'd2', text: 'Read it all back' });
+    const given = c.said.length;
+    c.speak(2_000);
+    const now = c.timers.now();
+    c.activity.talk = { from: now - 800, to: now, voiced: 800 };
+    // GPT-Live went quiet for them: not the end of the piece.
+    c.ticks(2_000);
+    expect(c.said).toHaveLength(given);
+  });
+});
+
+describe('the outcome first', () => {
+  it('says the first paragraph, then asks "Want the details?", and reads the rest on "the details"', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Was the onboarding call held?' });
+    c.status('running');
+    c.status('done', { lastReply: ANSWER });
+    expect(c.said).toEqual([{ d: 'd1', text: `${OUTCOME} ${OFFER_REST}` }]);
+    c.speak();
+    c.ticks(1_000);
+    c.hear('Sure, the details.');
+    c.timers.advance(OWN_WAIT_MS);
+    expect(c.said[1].text.startsWith('Details: The recording: Harbor Tile')).toBe(true);
+    expect(c.sent).toHaveLength(1);
+  });
+
+  it('says a short answer whole', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'How did the dialer do yesterday?' });
+    c.status('running');
+    c.status('done', { lastReply: `${DIALER}\n\nQuinn made 98 calls and booked none.` });
+    expect(c.said).toEqual([{ d: 'd1', text: `${DIALER} Quinn made 98 calls and booked none.` }]);
+  });
+
+  it('says only "Want the details?" when the outcome was said while the answer was written', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Was the onboarding call held?' });
+    c.status('running');
+    c.state.answerStream = { id: 's1', text: `${OUTCOME}\n\n**Details:**` };
+    c.flow.onAnswerStream();
+    c.speak();
+    c.ticks(1_000);
+    c.state.answerStream = null;
+    const notes = c.notes.length;
+    c.status('done', { lastReply: ANSWER });
+    expect(c.said).toEqual([
+      { d: 'd1', text: OUTCOME },
+      { d: 'd1', text: OFFER_REST },
+    ]);
+    expect(c.notes.slice(notes)).toEqual([]);
   });
 });
 

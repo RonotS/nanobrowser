@@ -4,7 +4,9 @@
 // GPT-Live only talks and listens. When the person asks for something it hands the request to the panel ("client
 // delegation", session.delegation.created); the panel gives the person's words to Bash AI's main agent, and when the
 // main agent answers, gives the answer back to be said word for word (`sayEvent`). GPT-Live says "Let me check" and
-// the like by itself meanwhile, and stops talking when it is talked over, on its own.
+// the like by itself meanwhile, and stops talking when it is talked over, on its own but late (1.4 to 2.7 s, live
+// 2026-12-10): so the panel turns its sound down the moment the person talks over it, and off once it knows they
+// want it to stop (voice-playback.ts).
 //
 // The connection is WebRTC (the only way a browser connects to GPT-Live): the panel makes an offer, Command Center
 // starts the session with the company's key and returns OpenAI's answer (/api/ai-browser/live), so the key never
@@ -14,6 +16,8 @@ import { meter, openMicrophone } from '@src/ui/realtime-audio';
 import type { MicError } from '@src/ui/realtime-audio';
 import { spokenAnswer, TranscriptBuffer } from './live-transcript';
 import type { LiveInputItem, TranscriptPiece } from './live-transcript';
+import { DUCK_VOLUME, Playback } from './voice-playback';
+import type { HoldUntil } from './voice-playback';
 import { TalkMeter } from './voice-progress';
 
 export type VoiceState = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'closed';
@@ -47,6 +51,22 @@ export interface VoiceLine {
   /** One id per sentence: the line grows as it is heard, and the newest copy replaces the one before. */
   id?: string;
 }
+
+/**
+ * Sent to GPT-Live (as a call instruction, not to be said) when the panel stops its speech: the person asked it to
+ * stop, or pressed Stop talking. Live 2026-12-10, over a long answer being read: this stopped the voice 2 of 2 times,
+ * its sound ending 1.25 to 1.56 s after it was sent; an exact-read "Okay." sent instead stopped it 0 of 2 times.
+ */
+export const STOP_TALKING_CUT = 'Stop talking now, mid-sentence. Say nothing at all until the person speaks again.';
+/** Sent when the person talked over the voice and it still talks after CUT_AGAIN_MS (GPT-Live usually yields by itself). */
+export const TALKED_OVER_CUT =
+  'The person is talking to you: stop talking now, mid-sentence, and listen to what they say.';
+/** Why the panel stops the voice: the person said stop (or pressed Stop talking), or talked over it. */
+export type StopWhy = 'stop' | 'over';
+/** A stopped voice still sounding this long after a cut (or after the hold, for a talk-over) is sent the cut again. */
+const CUT_AGAIN_MS = 2_500;
+/** At most this many cuts per stop. */
+const MAX_CUTS = 2;
 
 /** A request GPT-Live handed over: its id (to answer it) and what the person said for it. */
 export interface Delegation {
@@ -243,8 +263,15 @@ export class LiveCall {
   #output: (() => number) | null = null;
   /** Stretches of the person talking, from the microphone's level: words or not. */
   #talk = new TalkMeter();
+  /** How loud the voice plays: turned down while the person talks over it, off once the panel stopped it. */
+  #playback = new Playback();
+  /** The panel's last stop of the voice: when, why, and how many cuts were sent to GPT-Live for it. */
+  #cut: { at: number; why: StopWhy; sent: number } | null = null;
   /** When GPT-Live's sound was last loud enough to hear (its transcript can end before its sound does). */
   #heardOutputAt = 0;
+  /** What the voice said, as GPT-Live's transcript of it came in, and when: to know when it has said a piece to its end. */
+  #spoken: Array<{ at: number; text: string }> = [];
+  #aiLine = { id: '', text: '' };
   #sampleTimer: ReturnType<typeof setInterval> | null = null;
   #events: LiveEvents;
   #closed = false;
@@ -257,7 +284,11 @@ export class LiveCall {
   constructor(readonly options: LiveCallOptions) {
     this.#events = new LiveEvents({
       onStarted: () => this.#started?.(),
-      onLine: line => options.onLine(line),
+      onLine: line => {
+        if (line.who === 'you') this.#playback.words(Date.now());
+        else this.#spokeLine(line);
+        options.onLine(line);
+      },
       onUtterance: (text, endMs) => options.onUtterance(text, endMs),
       onDelegation: delegation => options.onDelegation(delegation),
       onError: message => options.onError(message),
@@ -349,20 +380,84 @@ export class LiveCall {
    * When the voice and the person last said a word (0: not yet), for the panel's progress lines and read-backs, and
    * the person's last stretch of talking the microphone picked up, words or not.
    */
-  activity(): { spokeAt: number; heardAt: number; talk: { from: number; to: number; voiced: number } | null } {
+  activity(): {
+    spokeAt: number;
+    heardAt: number;
+    talk: { from: number; to: number; voiced: number; over: boolean } | null;
+  } {
+    const talk = this.#talk.last();
     return {
       spokeAt: Math.max(this.#events.lastSpokeAt, this.#heardOutputAt),
       heardAt: this.#events.lastHeardAt,
-      talk: this.#talk.last(),
+      talk: talk && { ...talk, over: this.#playback.talkStartedOver },
     };
   }
 
-  /** Every 100 ms: the microphone for talking, and whether GPT-Live's sound can be heard. */
+  /** What the voice said since `at` (GPT-Live's transcript of its own words). */
+  spokenSince(at: number): string {
+    return this.#spoken
+      .filter(s => s.at >= at)
+      .map(s => s.text)
+      .join('');
+  }
+
+  /** Keeps the new words of a line of the voice's, with the time they came in. */
+  #spokeLine(line: VoiceLine): void {
+    const before = this.#aiLine.id === line.id ? this.#aiLine.text : '';
+    const added = line.text.startsWith(before) ? line.text.slice(before.length) : ` ${line.text}`;
+    this.#aiLine = { id: line.id ?? '', text: line.text };
+    if (!added) return;
+    this.#spoken.push({ at: Date.now(), text: added });
+    if (this.#spoken.length > 2_000) this.#spoken.splice(0, 1_000);
+  }
+
+  /**
+   * Every 100 ms: the microphone for talking, whether GPT-Live's sound can be heard (measured before the volume, so
+   * also while it is turned down or off), and how loud it plays.
+   */
   #sample(): void {
     if (this.#closed) return;
     const now = Date.now();
-    if (!this.#muted) this.#talk.sample(this.#input?.() ?? 0, now);
-    if ((this.#output?.() ?? 0) > 0.03) this.#heardOutputAt = now;
+    const talking = !this.#muted && this.#talk.sample(this.#input?.() ?? 0, now);
+    const sounding = (this.#output?.() ?? 0) > 0.03;
+    if (sounding) this.#heardOutputAt = now;
+    const level = this.#playback.sample(now, talking, sounding);
+    const audio = this.#audio;
+    if (audio) {
+      audio.muted = level === 'off';
+      audio.volume = level === 'duck' ? DUCK_VOLUME : 1;
+    }
+    // GPT-Live has not stopped: told again (it yields to the instruction about half the time, live 2026-12-10).
+    const cut = this.#cut;
+    if (cut && level !== 'off') this.#cut = null;
+    else if (cut && sounding && cut.sent < MAX_CUTS && now - cut.at >= (cut.sent + 1) * CUT_AGAIN_MS)
+      this.#sendCut(cut);
+  }
+
+  /**
+   * The panel stops the voice: nothing more of what it is saying is heard (it is turned off at once), and GPT-Live is
+   * told to stop. After "stop" it stays off until the panel gives it something to say or the person talks again; after
+   * a talk-over, until it goes quiet, so its answer to the person is heard.
+   */
+  stopSpeaking(why: StopWhy): void {
+    if (this.#closed) return;
+    const now = Date.now();
+    const until: HoldUntil = why === 'stop' ? 'told' : 'quiet';
+    this.#playback.hold(now, until);
+    if (this.#audio) this.#audio.muted = true;
+    this.#cut = { at: now, why, sent: 0 };
+    // A talk-over is cut only if GPT-Live goes on regardless: it stops by itself when talked over (its instructions'
+    // interruption policy), and an instruction then could cut off its answer to the person.
+    if (why === 'stop') this.#sendCut(this.#cut);
+  }
+
+  #sendCut(cut: { why: StopWhy; sent: number }): void {
+    cut.sent += 1;
+    this.#send({
+      type: 'session.instructions.append',
+      delegation_id: null,
+      content: cut.why === 'stop' ? STOP_TALKING_CUT : TALKED_OVER_CUT,
+    });
   }
 
   /** Words up to `endMs` the panel dealt with itself: they are not handed over with the next request. */
@@ -372,13 +467,18 @@ export class LiveCall {
 
   #tick(): void {
     if (this.#closed) return;
-    const speaking = (this.#output?.() ?? 0) > 0.03 || Date.now() - this.#events.lastSpokeAt < 700;
+    // Turned off, the voice is not heard: the call shows it listening.
+    const speaking =
+      this.#playback.level !== 'off' && ((this.#output?.() ?? 0) > 0.03 || Date.now() - this.#events.lastSpokeAt < 700);
     this.options.onState(speaking ? 'speaking' : this.#busy ? 'thinking' : 'listening');
   }
 
   /** How loud each side is right now, 0 to 1, for the wave: the person (microphone) and the voice (speaker). */
   levels(): { input: number; output: number } {
-    return { input: this.#muted ? 0 : (this.#input?.() ?? 0), output: this.#output?.() ?? 0 };
+    return {
+      input: this.#muted ? 0 : (this.#input?.() ?? 0),
+      output: this.#playback.level === 'off' ? 0 : (this.#output?.() ?? 0),
+    };
   }
 
   #send(event: Record<string, unknown>): void {
@@ -390,7 +490,10 @@ export class LiveCall {
   /** Has the voice say this now, as written: an answer, a question, or the panel's own line (`sayEvent`). */
   say(delegationId: string | null, text: string): void {
     const event = sayEvent(delegationId, text);
-    if (event) this.#send(event);
+    if (!event) return;
+    // Something new to say: a voice the panel stopped is heard again once it is quiet.
+    this.#playback.sayingNew(Date.now());
+    this.#send(event);
   }
 
   /** Tells the voice something it should know but not say (the work started, or was stopped). */

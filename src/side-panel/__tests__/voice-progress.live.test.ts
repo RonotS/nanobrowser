@@ -19,7 +19,7 @@ import { LiveEvents, sayEvent } from '../voice-agent';
 import type { LiveServerEvent } from '../voice-agent';
 import { CallFlow } from '../voice-call-flow';
 import type { FlowView } from '../voice-call-flow';
-import { answerEnd, NOT_HEARD_SPEECH, TalkMeter } from '../voice-progress';
+import { answerEnd, NOT_HEARD_SPEECH, outcomeEnd, TalkMeter } from '../voice-progress';
 import { voiceInstructions } from '../VoiceBar';
 
 const live = process.env.NB_LIVE === '1';
@@ -80,6 +80,8 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
   } as never);
   let lastOut = 0;
   const heard: Heard[] = [];
+  // Every piece of the voice's own transcript with the time it came, as LiveCall keeps it for spokenSince.
+  const spoken: Heard[] = [];
   const t0 = Date.now();
   let failure: Error | null = null;
   let started: () => void = () => undefined;
@@ -139,6 +141,11 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
     setBusy: () => undefined,
     activity: () => ({ spokeAt: liveEvents.lastSpokeAt, heardAt: liveEvents.lastHeardAt, talk: talk.last() }),
     dropHeard: (endMs: number) => liveEvents.heard.dropUntil(endMs),
+    spokenSince: (at: number) =>
+      spoken
+        .filter(s => s.at >= at)
+        .map(s => s.text)
+        .join(''),
   };
   const c: Call = {
     view,
@@ -202,7 +209,10 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
   );
   const liveEvents = new LiveEvents({
     onStarted: () => started(),
-    onLine: () => undefined,
+    // As VoiceBar does: the person's words as they come, so a stop or a question over the voice is acted on at once.
+    onLine: line => {
+      if (line.who === 'you') c.flow.hearing(line.text, line.id);
+    },
     onUtterance: (text, endMs) => {
       log.push(`${t()} heard: ${text}`);
       c.flow.heard(text, endMs);
@@ -222,6 +232,7 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
       const last = heard.at(-1);
       if (last && now - lastOut < 1_500) last.text += event.delta ?? '';
       else heard.push({ at: now, text: event.delta ?? '' });
+      spoken.push({ at: now, text: event.delta ?? '' });
       lastOut = now;
     }
     if (event.type === 'error') log.push(`${t()} ERROR ${JSON.stringify(event).slice(0, 300)}`);
@@ -319,10 +330,11 @@ const TEAM = [
   'Taylor shared a win from a client call: the owner of Summit Showers said the leads this month are the best they have had, and he wants to talk about adding a second location.',
   'Nothing in the support channel needs you today; the two open questions there are already answered by the team.',
 ].join('\n\n');
-/** What the voice says of TEAM before it offers the rest, and the rest. */
+/** What the voice says of TEAM before it offers the details (its outcome, the first paragraph), and the rest. */
 const TEAM_PLAIN = plainSpoken(TEAM);
-const TEAM_FIRST = TEAM_PLAIN.slice(0, answerEnd(TEAM_PLAIN, '').saidUpTo);
-const TEAM_REST = TEAM_PLAIN.slice(answerEnd(TEAM_PLAIN, '').saidUpTo);
+const TEAM_SAID = answerEnd(TEAM_PLAIN, '', outcomeEnd(TEAM, TEAM_PLAIN)).saidUpTo;
+const TEAM_FIRST = TEAM_PLAIN.slice(0, TEAM_SAID);
+const TEAM_REST = TEAM_PLAIN.slice(TEAM_SAID);
 
 const DIALER = 'Yesterday the dialer made a little over two hundred calls and booked two appointments, both by Robin.';
 
@@ -388,13 +400,15 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
         await c.waitQuiet(yesAt, 150_000, 4_000);
         const rest = c.heardSince(yesAt);
         report('offer and read the rest', c, [
-          `first part offered the rest: ${/the rest\b/i.test(first)}`,
+          `first part offered the details: ${/the details\b/i.test(first)}`,
           `first part heard ${overlap(TEAM_FIRST, first).toFixed(2)}`,
           `rest heard ${overlap(TEAM_REST, rest).toFixed(2)}`,
           `first part said again after the yes: ${overlap(TEAM_FIRST.slice(0, 300), rest).toFixed(2)}`,
         ]);
         expect(c.sent).toHaveLength(1);
-        expect(first).toMatch(/the rest\b/i);
+        expect(first).toMatch(/the details\b/i);
+        // The outcome only: nothing of the details before the person asked for them.
+        expect(first).not.toMatch(/Jordan|Harbor Tile/i);
         expect(overlap(TEAM_FIRST, first)).toBeGreaterThanOrEqual(AS_WRITTEN);
         expect(overlap(TEAM_REST, rest)).toBeGreaterThanOrEqual(AS_WRITTEN);
         // The rest starts after the first part, not over again.
@@ -440,7 +454,7 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
   );
 
   it.concurrent(
-    'starts on the answer while it is still written, and says the rest once, at the end',
+    'starts on the answer while it is still written, offers the details at the end, and reads them on a yes',
     async () => {
       let doneTime = 0;
       // As long as a real answer: the main agent goes on writing for several seconds after the opening.
@@ -464,12 +478,20 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
       try {
         await c.say("What's going on with the team on Discord?");
         await c.waitQuiet(0, 120_000, 4_000);
-        const all = c.heardSince(0);
+        const first = c.heardSince(0);
         const openingAt = c.saidAt(/busy|media buyers moved|new ad sets|fresh lead list/i);
+        // The opening is the outcome: once it was said while the answer was written, the end only offers the details.
+        const yesAt = await sayHeard(c, 'Yes please.');
+        await c.waitQuiet(yesAt, 120_000, 4_000);
+        const details = c.heardSince(yesAt);
+        const all = c.heardSince(0);
+        const answerPlain = plainSpoken(answer);
+        const detailsWritten = answerPlain.slice(answerPlain.indexOf(TEAM_OPENING) + TEAM_OPENING.length);
         const invented = newNames([answer], all);
         report('early opening', c, [
           `opening started ${((doneTime - openingAt) / 1000).toFixed(1)}s before the answer was done`,
-          `all of it said ${overlap(answer, all).toFixed(2)}`,
+          `offered the details: ${/the details\b/i.test(first)}`,
+          `details heard after the yes ${overlap(detailsWritten, details).toFixed(2)}`,
           `names in no answer: ${invented.join(', ') || '(none)'}`,
           `other words in no answer: ${added([answer], all).join(', ') || '(none)'}`,
         ]);
@@ -477,21 +499,22 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
         expect(openingAt).toBeGreaterThan(0);
         expect(openingAt).toBeLessThan(doneTime);
         expect(invented).toEqual([]);
-        // The opening and the rest, every word: the rest no longer cuts the opening off.
-        expect(overlap(TEAM_OPENING, all)).toBeGreaterThanOrEqual(AS_WRITTEN);
-        expect(overlap(answer, all)).toBeGreaterThanOrEqual(AS_WRITTEN);
-        // The opening is said once, not again with the rest.
+        expect(overlap(TEAM_OPENING, first)).toBeGreaterThanOrEqual(AS_WRITTEN);
+        expect(first).toMatch(/the details\b/i);
+        expect(first).not.toMatch(/Jordan|Harbor Tile/i);
+        expect(overlap(detailsWritten, details)).toBeGreaterThanOrEqual(AS_WRITTEN);
+        // The opening is said once, not again with the details.
         expect(all.match(/busy morning/gi)?.length ?? 0).toBeLessThanOrEqual(1);
         expect(falseSorries(c)).toBe(0);
       } finally {
         await c.close();
       }
     },
-    150_000,
+    240_000,
   );
 
   it.concurrent(
-    'takes a new question asked over a long answer, and does not go back to the answer after it',
+    'takes a new question asked over the details of a long answer, and does not go back to them after it',
     async () => {
       let asked = 0;
       const c = await call((_, c2) => {
@@ -502,7 +525,11 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
       });
       try {
         await c.say("What's going on with the team on Discord?");
-        // A few seconds into the answer, the person cuts in.
+        // The outcome comes first; the person asks for the details, and a few seconds into them cuts in.
+        for (let waited = 0; waited < 60_000 && !/the details\b/i.test(c.heardSince(0)); waited += 200)
+          await sleep(200);
+        await sleep(1_500);
+        await sayHeard(c, 'Yes please.');
         for (let waited = 0; waited < 30_000 && !/Jordan/.test(c.heardSince(0)); waited += 200) await sleep(200);
         // GPT-Live can stop for the person and then lose their words (Dec 6): the voice asks, and they say it again.
         const cutStart = Date.now();
@@ -519,7 +546,7 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
         await c.close();
       }
     },
-    150_000,
+    240_000,
   );
 
   it.concurrent(

@@ -562,6 +562,7 @@
   "voice.minimize": "最小化为声波",
   "voice.expand": "显示语音面板",
   "voice.callSoFar": "语音通话内容",
+  "voice.stopTalking": "停止说话",
   "voice.mute": "麦克风静音",
   "voice.unmute": "取消麦克风静音",
   "voice.muted": "已静音",

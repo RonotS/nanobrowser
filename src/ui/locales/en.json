@@ -562,6 +562,7 @@
   "voice.minimize": "Minimize to the wave",
   "voice.expand": "Show the voice panel",
   "voice.callSoFar": "Voice call so far",
+  "voice.stopTalking": "Stop talking",
   "voice.mute": "Mute microphone",
   "voice.unmute": "Unmute microphone",
   "voice.muted": "Muted",
