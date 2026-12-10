@@ -2,16 +2,22 @@
 // made up: this repository is public.
 import { describe, expect, it } from 'vitest';
 import type { DisplayEntry, ToolRow } from '@src/ui/protocol';
-import { SPOKEN_LIMIT } from '../live-transcript';
+import { plainSpoken, SPOKEN_LIMIT } from '../live-transcript';
 import {
   answerEnd,
   FIRST_PROGRESS_MS,
+  isBackchannel,
   isNo,
+  isPlainStop,
+  isPlainYes,
   isStatusRequest,
+  isTalkOver,
   isYes,
   MAX_PROGRESS_LINES,
   NEXT_PROGRESS_MS,
   OFFER_REST,
+  OPENING_LIMIT,
+  outcomeEnd,
   prefixEnd,
   progressDue,
   progressSpeech,
@@ -330,5 +336,83 @@ describe('talking over the voice, and what GPT-Live did not hear', () => {
     const full = 'One. Two. Three.';
     expect(answerEnd(full, '').from).toBe(0);
     expect(answerEnd(full, 'One.').from).toBe(5);
+  });
+});
+
+// Aaron 2026-12-10: "All right, stop" 43 s into an answer was taken for a yes, so for "uh huh", and the voice read on.
+describe('stopping the voice', () => {
+  it('does not take a stop that starts like a yes for a yes or for "uh huh"', () => {
+    for (const t of ['All right, stop.', 'Okay, stop.', 'Yeah, wait.', 'Okay, hold on.', 'Alright, that is enough.']) {
+      expect(isYes(t), t).toBe(false);
+      expect(isBackchannel(t), t).toBe(false);
+    }
+    expect(isYes('All right.')).toBe(true);
+    expect(isBackchannel('All right.')).toBe(true);
+  });
+
+  it('knows a stop and nothing else from a question that starts with one', () => {
+    for (const t of ['Stop.', 'All right, stop.', 'Okay, stop talking please.', 'Stop, never mind.', 'Cancel that.'])
+      expect(isPlainStop(t), t).toBe(true);
+    for (const t of ['Hold on, what about Harbor Tile?', 'Stop. What about Harbor Tile?', 'Hold on.', 'Wait.'])
+      expect(isPlainStop(t), t).toBe(false);
+  });
+
+  it('knows talking over the voice from words that keep it going', () => {
+    for (const t of ['Uh huh.', 'Okay.', 'Yeah, makes sense.', 'Right, right.', 'Interesting.', 'Thank you.'])
+      expect(isTalkOver(t), t).toBe(false);
+    for (const t of ['Stop.', 'Wait.', 'No.', 'Which one is approved?', 'Okay so who joined?', 'Hold on.'])
+      expect(isTalkOver(t), t).toBe(true);
+  });
+
+  it('answers the offer only on a yes and nothing more', () => {
+    for (const t of ['Yes.', 'Yes please.', 'Sure, go ahead.', 'Okay, read it.', 'Yeah, sounds good.'])
+      expect(isPlainYes(t), t).toBe(true);
+    for (const t of ['Okay so who joined?', 'Yes, and open the board.', 'All right, stop.'])
+      expect(isPlainYes(t), t).toBe(false);
+  });
+});
+
+// Aaron 2026-12-10: each answer took about a minute to read. Now the outcome, then "Want the details?".
+describe('the outcome first', () => {
+  const OUTCOME = 'Yes, it happened. Sam held the onboarding call yesterday, and Jordan joined from Harbor Tile.';
+  const DETAILS = Array.from(
+    { length: 12 },
+    (_, i) => `- **Point ${i + 1}:** something about step ${i + 1} of the card.`,
+  );
+  const MARKDOWN = [OUTCOME, '', '**Details:**', ...DETAILS].join('\n');
+
+  it('ends the outcome at the end of the first paragraph', () => {
+    const full = plainSpoken(MARKDOWN);
+    expect(full.slice(0, outcomeEnd(MARKDOWN, full))).toBe(OUTCOME);
+    const end = answerEnd(full, '', outcomeEnd(MARKDOWN, full));
+    expect(end).toEqual({ speech: `${OUTCOME} ${OFFER_REST}`, saidUpTo: OUTCOME.length, more: true, from: 0 });
+  });
+
+  it('says a short answer whole, and a lead into a list up to a few sentences', () => {
+    const short = `${OUTCOME}\n\n- One more point.`;
+    expect(outcomeEnd(short, plainSpoken(short))).toBe(plainSpoken(short).length);
+    const lead = `Here's what I found:\n\n${DETAILS.join('\n')}\n${DETAILS.join('\n')}`;
+    const full = plainSpoken(lead);
+    const end = outcomeEnd(lead, full);
+    expect(end).toBeGreaterThan("Here's what I found:".length);
+    expect(end).toBeLessThanOrEqual(OPENING_LIMIT);
+    expect(full.slice(0, end)).toMatch(/\.$/);
+  });
+
+  it('offers only the details when the outcome was said while the answer was written', () => {
+    const full = plainSpoken(MARKDOWN);
+    expect(answerEnd(full, OUTCOME, outcomeEnd(MARKDOWN, full))).toEqual({
+      speech: OFFER_REST,
+      saidUpTo: OUTCOME.length + 1,
+      more: true,
+      from: OUTCOME.length + 1,
+    });
+  });
+
+  it('reads the details on "the details" and "tell me more", not on one about something else', () => {
+    for (const t of ['The details.', 'Sure, give me the details.', 'What are the details?', 'Tell me more.'])
+      expect(readBackRequest(t), t).toBe('rest');
+    expect(readBackRequest('Give me the details on Northgate.')).toBeNull();
+    expect(readBackRequest('Tell me more about Harbor Tile.')).toBeNull();
   });
 });

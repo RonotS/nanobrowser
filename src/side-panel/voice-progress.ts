@@ -8,10 +8,15 @@
 // run shows (the step it is on, its last note), and the last answer read back from where the voice stopped. And the
 // voice starts on an answer while it is still being written, instead of after the whole of it.
 import type { DisplayEntry, ToolRow } from '@src/ui/protocol';
-import { plainSpoken, SPOKEN_LIMIT } from './live-transcript';
+import { isStopRequest, plainSpoken, SPOKEN_LIMIT } from './live-transcript';
 
-/** Asked instead of "The rest is in the side panel." when an answer is longer than what is said. */
-export const OFFER_REST = 'Want me to read the rest?';
+/**
+ * Asked after the outcome of an answer when there is more (Aaron 2026-12-10, after a call where each answer took about a
+ * minute to read: the outcome first, then "Want the details?"). A yes reads the rest from where the voice stopped.
+ */
+export const OFFER_REST = 'Want the details?';
+/** An answer this short is said whole: there are no details worth asking about. */
+export const WHOLE_ANSWER_LIMIT = 450;
 /** Asked when a read-back stops before the end of a very long answer. */
 export const OFFER_MORE = 'Want me to keep going?';
 /** Told to the voice (not said) before an answer is read back, so it reads it as written (checked live 2026-12-06). */
@@ -47,7 +52,7 @@ const EMPTY_WORDS = new Set(
   time left new news luck happening happened hello almost nearly close working already have has got get see check
   checking quick quickly real been looking look whole everything all back out aloud loud read reading say said repeat
   catch hear heard get got didn't didnt did not couldn't couldnt rest keep go carry continue once side panel answer
-  wrote write put mentioned found want wanna don't dont me again pardon`.split(/\s+/),
+  wrote write put mentioned found want wanna don't dont me again pardon details detail sure`.split(/\s+/),
 );
 
 function onlyEmpty(text: string, related: string): boolean {
@@ -83,7 +88,7 @@ const READ_ALL = [
   /\bi (didn'?t|did not|couldn'?t|could not) (catch|hear|get) (that|it|this|what you said)\b/,
   /\bcome again\b/,
 ];
-const READ_REST = /\b(the rest|keep (going|reading)|read on|go on|carry on|continue)\b/;
+const READ_REST = /\b(the rest|keep (going|reading)|read on|go on|carry on|continue|details?)\b/;
 /** Asks for what was not said: the part left in the side panel ("tell me more … what you mentioned in the side panel"). */
 const MORE_CUE = /\b(the rest|tell me more|more about|side ?panel|what you mentioned)\b/;
 /** Asks the reading to go on, with nothing that says what: "keep going", "continue". */
@@ -101,7 +106,8 @@ export function readBackRequest(text: string): 'all' | 'rest' | 'more' | null {
   if (!s || words(text).length > 40 || OTHER_JOB.test(s)) return null;
   if (READ_ALL.some(re => re.test(s))) return MORE_CUE.test(s) || READ_REST.test(s) ? 'rest' : 'all';
   if (words(text).length > 10 || !onlyEmpty(text, '')) return null;
-  if (/\b(the rest|keep reading|read on)\b/.test(s)) return 'rest';
+  // "The details", "tell me more": the answer to "Want the details?".
+  if (/\b(the rest|keep reading|read on|details?|tell me more)\b/.test(s)) return 'rest';
   if (GO_ON.test(s)) return 'more';
   return READ_SHORT.test(s) ? 'all' : null;
 }
@@ -111,10 +117,23 @@ export function isYes(text: string): boolean {
   const all = words(text).filter(w => !['um', 'uh', 'oh', 'well', 'so', 'hmm'].includes(w));
   if (!all.length || all.length > 8) return false;
   const s = all.join(' ');
-  if (/\b(no|not|don't|dont|nope|nah)\b/.test(s)) return false;
+  // "All right, stop" and "okay, wait" start like a yes but ask the opposite (Dec 10: "All right, stop" was taken for a
+  // yes, and so for "uh huh", and the voice read on).
+  if (/\b(no|not|don't|dont|nope|nah|stop|cancel|wait|hold|enough|abort|halt|never|forget|pause|quiet)\b/.test(s))
+    return false;
   return /^(yes|yeah|yep|yup|sure|ok|okay|please|go ahead|go for it|do it|read it|go on|of course|absolutely|definitely|sounds good|why not|alright|all right|that'll help|that would help)\b/.test(
     s,
   );
+}
+
+const YES_WORDS = new Set("ahead absolutely definitely course sounds good help that'll yup".split(' '));
+
+/**
+ * A yes and nothing more ("yes please", "sure, go ahead", "okay, read it"): the answer to the offer at the end of what
+ * the voice says. "Okay so who joined?" starts like a yes but asks something: that goes to the main agent.
+ */
+export function isPlainYes(text: string): boolean {
+  return isYes(text) && words(text).every(w => EMPTY_WORDS.has(w) || YES_WORDS.has(w));
 }
 
 /** A short no to the same question. */
@@ -392,14 +411,38 @@ export function prefixEnd(full: string, said: string): number {
   return -1;
 }
 
+/** The start of `text` up to `limit`, ending at a sentence, else at a word. */
+function headUpTo(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const sentences = sentencesUpTo(text, limit);
+  if (sentences) return sentences;
+  const space = text.lastIndexOf(' ', limit);
+  return space > 0 ? text.slice(0, space) : text.slice(0, limit);
+}
+
 /**
- * What the voice says when the work ends, given the whole answer (plain) and what it already said of it while it was
- * written: the rest, up to SPOKEN_LIMIT in all, then OFFER_REST when there is more. `saidUpTo` is where it stopped, for
- * "read me the rest". An answer that does not start with what was said (the agent wrote it again) is said from its start.
+ * Where the outcome of an answer ends in `full` (the answer plain, `plainSpoken`): at the end of the answer's first
+ * paragraph, where the main agent puts the outcome on a call (prompt.ts VOICE; Aaron's answers of Dec 10 each opened
+ * with one of about 200 characters). When there is no such paragraph, or it only leads into a list ("Here's what I
+ * found:"), the first sentences up to OPENING_LIMIT. A short answer is all outcome.
+ */
+export function outcomeEnd(markdown: string, full: string): number {
+  if (full.length <= WHOLE_ANSWER_LIMIT) return full.length;
+  const lead = plainSpoken(firstParagraph(markdown).text);
+  const at = lead && !/:$/.test(lead) ? full.indexOf(lead) : -1;
+  return at >= 0 ? at + lead.length : headUpTo(full, OPENING_LIMIT).length;
+}
+
+/**
+ * What the voice says when the work ends, given the whole answer (plain), what it already said of it while it was
+ * written, and where its outcome ends (`outcomeEnd`): the rest of the outcome, at most SPOKEN_LIMIT in all, then
+ * OFFER_REST when there is more. `saidUpTo` is where it stopped, for "read me the rest". An answer that does not start
+ * with what was said (the agent wrote it again) is said from its start.
  */
 export function answerEnd(
   full: string,
   saidEarly: string,
+  outcome = full.length,
   limit = SPOKEN_LIMIT,
 ): { speech: string; saidUpTo: number; more: boolean; from: number } {
   let from = saidEarly ? prefixEnd(full, saidEarly) : 0;
@@ -412,10 +455,12 @@ export function answerEnd(
   while (from < full.length && /[\s.,;:!?…)"'\]]/.test(full[from])) from++;
   const rest = full.slice(from);
   if (!rest) return { speech: '', saidUpTo: full.length, more: false, from };
-  if (spoken + rest.length <= limit) return { speech: rest, saidUpTo: full.length, more: false, from };
-  const budget = limit - spoken - OFFER_REST.length - 1;
-  const next = sentencesUpTo(rest, budget);
+  const wanted = Math.max(0, outcome - from);
+  if (wanted >= rest.length && spoken + rest.length <= limit)
+    return { speech: rest, saidUpTo: full.length, more: false, from };
+  const next = headUpTo(rest.slice(0, wanted), Math.max(0, limit - spoken - OFFER_REST.length - 1)).trim();
   const end = from + next.length;
+  if (!full.slice(end).trim()) return { speech: next, saidUpTo: full.length, more: false, from };
   return { speech: [next, OFFER_REST].filter(Boolean).join(' '), saidUpTo: end, more: true, from };
 }
 
@@ -455,9 +500,48 @@ export function readStep(p: { now: number; sentAt: number; spokeAt: number }): '
 
 /** A word or two that keeps the speaker going ("uh huh", "right"): not talking over what the voice says. */
 export function isBackchannel(text: string): boolean {
+  if (isStopRequest(text)) return false;
   if (isYes(text)) return true;
   const s = words(text).join(' ');
   return /^(uh huh|uh-huh|mhm|mm|mm hmm|hmm|right|i see|got it|cool|nice|great|wow|oh|ah|ok|okay|yeah)$/.test(s);
+}
+
+/** Words that only keep the speaker going, or fill a pause: what the person says while listening. */
+const LISTENING_WORDS = new Set(
+  `uh huh uh-huh um uhm mhm mm hmm hm right yes yeah yep yup ok okay sure alright all i see got it cool nice great wow oh
+  ah gotcha interesting true exactly that that's makes sense so and go on please thanks thank you good perfect`.split(
+    /\s+/,
+  ),
+);
+
+const STOP_CUE = /\b(stop|cancel|abort|halt|never ?mind|forget (it|that)|enough)\b/;
+/** Words that can come with "stop" in a stop and nothing more ("okay, stop talking please"). */
+const STOP_ONLY_WORDS = new Set(
+  `stop stopping cancel abort halt never mind nevermind forget enough please okay ok all right alright just now it that
+  that's thats thanks thank you bash ai reading talking yeah yes no uh um so hey can could would will there the
+  voice`.split(/\s+/),
+);
+
+/**
+ * A stop and nothing else ("Stop.", "All right, stop.", "Okay, stop talking"): the voice stops and says "Okay.". "Hold
+ * on, what about Harbor Tile?" is a stop request for the work (`isStopRequest`), but over the voice it is the person
+ * talking: no "Okay.", and the question is heard.
+ */
+export function isPlainStop(text: string): boolean {
+  if (!isStopRequest(text)) return false;
+  const all = words(text);
+  return STOP_CUE.test(all.join(' ')) && all.every(w => STOP_ONLY_WORDS.has(w));
+}
+
+/**
+ * Whether what the person says over the voice asks it to give way: "stop", or more than "uh huh", "okay" or "yes,
+ * makes sense" (a question, "wait", "no"). The words of the sentence so far are enough to tell.
+ */
+export function isTalkOver(text: string): boolean {
+  if (isStopRequest(text)) return true;
+  const all = words(text);
+  if (!all.length || all.every(w => LISTENING_WORDS.has(w))) return false;
+  return all.length >= 3 || !isBackchannel(text);
 }
 
 /** Whether two transcripts are the same words (one may hold a little more of them): a hand-over of what was heard. */
@@ -482,16 +566,18 @@ export class TalkMeter {
   #to = 0;
   #voiced = 0;
 
-  sample(level: number, now: number, stepMs = 100): void {
+  /** One reading of the microphone's level; true when it is talking. */
+  sample(level: number, now: number, stepMs = 100): boolean {
     // The room's own noise: follows the level down quickly and up slowly, so talking does not raise it much.
     this.#floor = this.#floor < 0 ? level : this.#floor + (level - this.#floor) * (level < this.#floor ? 0.3 : 0.005);
-    if (level < Math.max(TALK_LEVEL, this.#floor * 3)) return;
+    if (level < Math.max(TALK_LEVEL, this.#floor * 3)) return false;
     if (!this.#to || now - this.#to > TALK_GAP_MS) {
       this.#from = now;
       this.#voiced = 0;
     }
     this.#to = now;
     this.#voiced += stepMs;
+    return true;
   }
 
   /** The last stretch of talking: when it started and stopped, and how much of it was sound. Null before any. */
