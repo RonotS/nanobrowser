@@ -20,6 +20,7 @@ import { START_CHARS, startingLines } from './live-transcript';
 import type { LiveInputItem } from './live-transcript';
 import { LiveCall } from './voice-agent';
 import { CallFlow } from './voice-call-flow';
+import type { InstantAnswer } from './voice-call-flow';
 import type { RunProgress } from './voice-progress';
 import { Waveform } from './Waveform';
 import { SmoothPlainText } from './SmoothText';
@@ -126,6 +127,7 @@ export function VoiceBar({
   status,
   lastReply,
   send,
+  instant,
   stopTask,
   question = null,
   answerQuestion,
@@ -144,6 +146,8 @@ export function VoiceBar({
   lastReply: string | null;
   /** Puts the person's request in the chat, with the call so far as a quote (data) the main agent reads beside it. */
   send: (text: string, quote: { text: string; url: string; title: string }) => void;
+  /** Does "scroll down", "go back" and the like at once (src/store/instant-command.ts); null for anything else. */
+  instant?: (text: string) => Promise<InstantAnswer> | null;
   stopTask: () => void;
   /** A question the main agent asked the person and still waits on (an ask-input card), to ask it aloud. */
   question?: { id: string; text: string } | null;
@@ -197,6 +201,7 @@ export function VoiceBar({
   const saidHelper = useRef<string | null>(helperNews?.id ?? null);
   const now = {
     send,
+    instant,
     stopTask,
     lastReply,
     saveHistory,
@@ -248,6 +253,7 @@ export function VoiceBar({
             url: VOICE_CALL_URL,
             title: t('voice.callSoFar'),
           }),
+        instant: text => latest.current.instant?.(text) ?? null,
         stopTask: () => latest.current.stopTask(),
         answerQuestion: (id, text) => {
           if (!latest.current.answerQuestion) return false;

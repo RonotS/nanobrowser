@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Instant commands</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+      body {
+        margin: 0;
+      }
+      .tall {
+        height: 6000px;
+        background: repeating-linear-gradient(#dbeafe 0 200px, #eff6ff 200px 400px);
+      }
+      /* An app's shell: the page itself is locked, a menu and a list scroll on their own (Command Center, ClickUp). */
+      .shell {
+        position: fixed;
+        inset: 0;
+        display: flex;
+      }
+      .shell nav {
+        width: 200px;
+        overflow-y: auto;
+      }
+      .shell main {
+        flex: 1;
+        overflow-y: auto;
+      }
+      /* A dialog with a list of its own over a page that can still scroll. */
+      .dialog {
+        position: fixed;
+        left: 25%;
+        top: 25%;
+        width: 50%;
+        height: 50%;
+        overflow-y: auto;
+        background: white;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 100vh;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      // ?layout= page (default) | shell | dialog | frame | still. The frame is on another site (127.0.0.1).
+      const layout = new URLSearchParams(location.search).get('layout') ?? 'page';
+      const tall = '<div class="tall"></div>';
+      document.documentElement.dataset.layout = layout;
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        {
+          page: tall,
+          shell: `<div class="shell"><nav>${tall}</nav><main>${tall}</main></div>`,
+          dialog: `${tall}<div class="dialog">${tall}</div>`,
+          frame: `<iframe src="http://127.0.0.1:${location.port}/instant.html?layout=page"></iframe>`,
+          still: '<p>Nothing here scrolls.</p>',
+        }[layout],
+      );
+      if (layout === 'shell') document.body.style.overflow = 'hidden';
+    </script>
+  </body>
+</html>

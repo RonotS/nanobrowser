@@ -120,6 +120,7 @@ import { TabScope } from './bindings';
 import { PageBorder, injectBorder, listenForBorder } from './border';
 import { PageComments, listenForComments } from './comments';
 import { PageCursor, injectCursor, listenForCursor } from './cursor';
+import { runInstant } from './instant';
 import { addPromptRoute, controllerReady, watchPointer } from './layer';
 import { Permissions } from './permissions';
 import { PromptBroker } from './prompt-broker';
@@ -662,6 +663,20 @@ export class RunManager {
       }
       case 'screenshot-tab':
         return this.#screenshotTab(connection, command.tabId, command.conversationId);
+      case 'instant': {
+        const outcome = await runInstant(command.command, command.tabId, {
+          working: async tabId => {
+            const owner = await this.scope.conversationOf(tabId);
+            return owner !== null && this.#runs.has(owner);
+          },
+          blocked: async url => {
+            await this.permissions.ready();
+            return isBlockedSite(url, this.permissions.blockedSites());
+          },
+        });
+        this.journal.direct(connection.conversationId, connection.sink, { type: 'instant', id: command.id, outcome });
+        return;
+      }
       case 'edit':
       case 'restart':
         return this.#rebranch(connection, command.conversationId, command.type, command.entryId, command.text);

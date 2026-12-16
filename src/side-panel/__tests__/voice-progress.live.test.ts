@@ -13,6 +13,8 @@
 // NB_VOICE_LOG=<file> appends each call's log to that file (Vitest can drop the console output of tests run at once).
 import { appendFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { instantCommand } from '../../store/instant-command';
+import type { InstantCommand, LastInstant } from '../../store/instant-command';
 import { loudness } from '../../ui/realtime-audio';
 import { plainSpoken, spokenAnswer } from '../live-transcript';
 import { LiveEvents, sayEvent } from '../voice-agent';
@@ -53,6 +55,8 @@ interface Call {
   flow: CallFlow;
   /** What reached the main agent. */
   sent: string[];
+  /** The instant commands done (src/store/instant-command.ts), and when. */
+  instants: Array<{ command: InstantCommand; at: number }>;
   /** Sets the run's status and tells the flow, as the panel's status effect does. */
   status(next: FlowView['status'], patch?: Partial<FlowView>): void;
   /**
@@ -151,6 +155,7 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
     view,
     flow: null as unknown as CallFlow,
     sent: [],
+    instants: [],
     status: (next, patch = {}) => {
       Object.assign(view, { status: next, ...patch });
       c.flow.onStatus();
@@ -201,6 +206,16 @@ async function call(main: (text: string, c: Call) => void): Promise<Call> {
         c.sent.push(text);
         log.push(`${t()} MAIN AGENT GOT: ${text}`);
         main(text, c);
+      },
+      // The panel's matcher, and a page that does what it is asked.
+      instant: text => {
+        const last = c.instants.at(-1) ?? null;
+        const command = instantCommand(text, last satisfies LastInstant | null);
+        if (!command) return null;
+        if (view.status === 'running') return Promise.resolve({ handled: false });
+        c.instants.push({ command, at: Date.now() });
+        log.push(`${t()} DONE AT ONCE: ${text} ${JSON.stringify(command)}`);
+        return Promise.resolve({ handled: true });
       },
       stopTask: () => log.push(`${t()} STOP`),
       answerQuestion: () => false,
@@ -573,6 +588,49 @@ describe.skipIf(!live)('the panel answers on a live call', () => {
         expect(overlap(NOT_HEARD_SPEECH, sorryHeard)).toBeGreaterThanOrEqual(AS_WRITTEN);
         expect(c.sent).toHaveLength(1);
         expect(overlap(DIALER, c.heardSince(againAt))).toBeGreaterThanOrEqual(AS_WRITTEN);
+      } finally {
+        await c.close();
+      }
+    },
+    120_000,
+  );
+
+  // Dec 15: "scroll down" went to the main agent like any request, about seven seconds for one scroll.
+  it.concurrent(
+    'does "scroll down" and the like at once, with no word about it, and still hands a question over',
+    async () => {
+      const c = await call((_, c2) => {
+        c2.status('running');
+        void sleep(1_000).then(() => c2.status('done', { lastReply: DIALER }));
+      });
+      const steps: Array<[string, InstantCommand['kind']]> = [
+        ['Scroll down.', 'scroll'],
+        ['Scroll down a bit more.', 'scroll'],
+        ['Go to the top of the page.', 'scroll-to'],
+        ['Go back.', 'back'],
+        ['Next tab, please.', 'tab'],
+      ];
+      try {
+        const lines: string[] = [];
+        const said: string[] = [];
+        for (const [words] of steps) {
+          const before = c.instants.length;
+          const at = await c.say(words);
+          const ended = Date.now();
+          for (let waited = 0; waited < 8_000 && c.instants.length === before; waited += 50) await sleep(50);
+          const done = c.instants.length > before ? `${((c.instants.at(-1)!.at - ended) / 1000).toFixed(1)}s` : 'never';
+          await sleep(3_500);
+          said.push(c.heardSince(at));
+          lines.push(`${words} done ${done} after the person stopped; the voice said: "${said.at(-1)}"`);
+        }
+        const askedAt = await sayHeard(c, 'How did the dialer do yesterday?');
+        await c.waitQuiet(askedAt, 30_000, 3_000);
+        report('instant commands', c, lines);
+        expect(c.instants.map(i => i.command.kind)).toEqual(steps.map(([, kind]) => kind));
+        expect(c.sent).toHaveLength(1);
+        expect(overlap(DIALER, c.heardSince(askedAt))).toBeGreaterThanOrEqual(AS_WRITTEN);
+        // "On it." at most: nothing about what was done.
+        for (const words of said) expect(words.split(/\s+/).length).toBeLessThanOrEqual(4);
       } finally {
         await c.close();
       }

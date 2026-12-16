@@ -67,6 +67,9 @@ export const APPROVAL_SPEECH = 'It needs your OK in the side panel before it goe
 /** Told to the voice (not said) when work starts, so it does not make up the answer meanwhile. */
 export const WORKING_NOTE =
   'The main agent is working on what the person just asked. Its answer is not in yet: do not guess it, and do not say it is done.';
+/** Told to the voice (not said) when an instant command was done: the person sees it on the page. */
+export const INSTANT_NOTE =
+  'That is done already, in the page the person is looking at. It needs no answer: say nothing more about it.';
 /** Told to the voice (not said) when the person stops the work. */
 export const STOPPED_NOTE = 'The person asked to stop, and the work was stopped.';
 /**
@@ -163,9 +166,21 @@ export interface FlowView {
   answerStream: { id: string; text: string } | null;
 }
 
+/** What came of an instant command: `handled: false` leaves it to the main agent; `say` when there was nothing to do. */
+export interface InstantAnswer {
+  handled: boolean;
+  say?: string;
+}
+
 export interface FlowActions {
   /** Puts the person's request in the chat. */
   send(text: string): void;
+  /**
+   * Does "scroll down", "go back", "next tab" and the like at once, with no model (src/store/instant-command.ts).
+   * Null when the words are anything else. While the main agent works it does nothing and leaves them to it
+   * (`handled: false`). Optional: without it every request goes to the main agent.
+   */
+  instant?(text: string): Promise<InstantAnswer> | null;
   stopTask(): void;
   /** Answers the main agent's open question; false when it cannot be answered from here. */
   answerQuestion(id: string, text: string): boolean;
@@ -175,8 +190,8 @@ export interface FlowActions {
 
 /** Work passed to the main agent whose end the voice has not been given yet. */
 interface CallTask {
-  /** The hand-over its answer goes to (the newest, when the person added to it). */
-  delegation: string;
+  /** The hand-over its answer goes to (the newest, when the person added to it); null when there was none. */
+  delegation: string | null;
   /** The voice was told of a wait for the person. */
   waiting: boolean;
   /** The question the voice was given to ask. */
@@ -229,6 +244,8 @@ export class CallFlow {
   /** The last sentence the panel answered itself, and the last one handed over: neither is answered twice. */
   #handled: { text: string; at: number } | null = null;
   #lastPassOn: { text: string; at: number } | null = null;
+  /** The last instant command, and whether it was done as it was heard or as it was handed over. */
+  #instantDone: { text: string; how: 'heard' | 'handed'; at: number } | null = null;
   /** The main agent's open question the person already answered, so it is not answered twice. */
   #answered: string | null = null;
   /** The newest hand-over of the call: a helper's result is said on it, since the voice speaks only on a hand-over. */
@@ -269,6 +286,12 @@ export class CallFlow {
     // A late hand-over of a sentence the panel already answered itself.
     const own = this.#handled;
     if (own && now - own.at < HANDLED_MS && sameWords(own.text, text)) return;
+    if (this.#instantTwin(text, 'handed', now)) {
+      // Left to the main agent meanwhile: its answer goes to this hand-over.
+      if (this.#task) this.#task.delegation = delegation.id;
+      else voice.note(delegation.id, INSTANT_NOTE);
+      return;
+    }
     this.#lastPassOn = { text, at: now };
     // "Stop" while the voice read something out, or just after the person's first word cut it off: about the
     // reading, not work.
@@ -297,24 +320,73 @@ export class CallFlow {
     }
     this.timers.clear(this.#ownTimer);
     this.#ownTimer = null;
-    if (this.#answerOwn(delegation.id, text, null)) return;
+    if (this.#instant(delegation.id, text, 'handed')) return;
+    this.#forAgent(delegation.id, text);
+  }
+
+  /**
+   * "Scroll down", "go back", "next tab": done at once, with no model (FlowActions.instant). True when it is one. It is
+   * done when the person has said it (`heard`): GPT-Live says "On it." and does not hand it over (live, 2026-12-15: 0 of
+   * 5). When it does hand it over too, the second of the two does nothing.
+   */
+  #instant(delegation: string | null, text: string, how: 'heard' | 'handed'): boolean {
+    const now = this.timers.now();
+    if (this.#instantTwin(text, how, now)) return true;
+    // An answer to the main agent's question, or to the voice's own offer ("Want the details?"), is not a command.
+    const { question } = this.view();
+    if (question && this.#answered !== question.id) return false;
+    if (this.#offer !== null && (isPlainYes(text) || isNo(text) || readBackRequest(text) !== null)) return false;
+    const answer = this.act.instant?.(text);
+    if (!answer) return false;
+    this.#instantDone = { text, how, at: now };
+    void answer.then(ended => this.#instantEnded(delegation, text, ended));
+    return true;
+  }
+
+  /** Whether the same words were just done the other way: handed over after they were heard, or before. */
+  #instantTwin(text: string, how: 'heard' | 'handed', now: number): boolean {
+    const done = this.#instantDone;
+    if (!done || done.how === how || now - done.at > HANDLED_MS || looseText(done.text) !== looseText(text))
+      return false;
+    this.#instantDone = null;
+    return true;
+  }
+
+  /** An instant command was done, had nothing to do, or is the main agent's after all. */
+  #instantEnded(delegation: string | null, text: string, answer: InstantAnswer): void {
+    const voice = this.voice();
+    if (!voice) return;
+    if (!answer.handled) {
+      this.#forAgent(delegation, text);
+      return;
+    }
+    this.act.remember(`Done at once: ${text}`);
+    if (answer.say) this.#say(delegation, answer.say);
+    else voice.note(delegation, INSTANT_NOTE);
+  }
+
+  /** What the panel does not answer itself goes to the main agent: as its question's answer, or as a request. */
+  #forAgent(delegation: string | null, text: string): void {
+    const voice = this.voice();
+    if (!voice) return;
+    if (this.#answerOwn(delegation, text, null)) return;
     this.#offer = null;
     // The main agent is waiting on a question it asked: what the person said is its answer.
     if (this.#answerOpen(text)) {
-      if (this.#task) this.#task.delegation = delegation.id;
-      else this.#begin(delegation.id, text);
-      voice.note(delegation.id, WORKING_NOTE);
+      if (this.#task) this.#task.delegation = delegation;
+      else this.#begin(delegation, text);
+      voice.note(delegation, WORKING_NOTE);
       voice.setBusy(true);
       return;
     }
     // Something more while work goes on reaches the running conversation like typed words; the answer then goes to
     // this newest hand-over.
-    this.#begin(delegation.id, text);
+    this.#begin(delegation, text);
     // Not "Asked the browser: ", as calls wrote before 2026-12-02: Command Center's learning takes a chat line with
     // that note for Bash AI's own words, and these are the person's.
     this.act.remember(`Passed on: ${text}`);
     this.act.send(text);
-    voice.note(delegation.id, WORKING_NOTE);
+    voice.note(delegation, WORKING_NOTE);
     voice.setBusy(true);
   }
 
@@ -424,6 +496,10 @@ export class CallFlow {
     }
     if (this.#task && !this.#task.stopped && isStopRequest(text)) {
       this.#stopWork();
+      this.voice()?.dropHeard(endMs);
+      return;
+    }
+    if (this.#instant(this.#lastDelegation, text, 'heard')) {
       this.voice()?.dropHeard(endMs);
       return;
     }
@@ -604,6 +680,7 @@ export class CallFlow {
     this.#early = null;
     this.#handled = null;
     this.#lastPassOn = null;
+    this.#instantDone = null;
     this.#stopped = null;
     this.#stoppedLine = null;
     this.#pieceDoneAt = 0;
@@ -700,7 +777,7 @@ export class CallFlow {
   }
 
   /** Work starts on a hand-over, or work going on takes one more: its answer then goes to this newest hand-over. */
-  #begin(delegation: string, text: string): void {
+  #begin(delegation: string | null, text: string): void {
     const prev = this.#task;
     const at = this.timers.now();
     this.#early = null;
@@ -755,7 +832,7 @@ export class CallFlow {
    * Has an answer said (the main agent's or a helper's), kept for a read-back, with an offer of the rest when it is
    * longer than one voice turn.
    */
-  #sayAnswer(delegation: string, text: string, saidEarly = ''): void {
+  #sayAnswer(delegation: string | null, text: string, saidEarly = ''): void {
     const voice = this.voice();
     if (!voice) return;
     const full = plainSpoken(text);
@@ -773,7 +850,7 @@ export class CallFlow {
   }
 
   /** A line the panel makes itself (how the work is going), said as written. */
-  #sayLine(delegation: string, text: string): void {
+  #sayLine(delegation: string | null, text: string): void {
     this.voice()?.note(delegation, PROGRESS_NOTE);
     this.#say(delegation, text);
   }

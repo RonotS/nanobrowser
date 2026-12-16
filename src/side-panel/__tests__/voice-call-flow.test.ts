@@ -2,8 +2,16 @@
 // Aaron's calls of Dec 3 and 4, 2026. Client and people names are made up: this repository is public.
 import { describe, expect, it } from 'vitest';
 import type { Timers } from '../voice-agent';
-import { CallFlow, OPENING_NOTE, OWN_WAIT_MS, PROGRESS_NOTE, REST_NOTE, WORKING_NOTE } from '../voice-call-flow';
-import type { FlowView } from '../voice-call-flow';
+import {
+  CallFlow,
+  INSTANT_NOTE,
+  OPENING_NOTE,
+  OWN_WAIT_MS,
+  PROGRESS_NOTE,
+  REST_NOTE,
+  WORKING_NOTE,
+} from '../voice-call-flow';
+import type { FlowView, InstantAnswer } from '../voice-call-flow';
 import {
   FIRST_PROGRESS_MS,
   MIN_TALK_MS,
@@ -58,6 +66,9 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
   /** Each time the voice was stopped (`stopSpeaking`), and why. */
   const silenced: string[] = [];
   let stops = 0;
+  /** What the panel was asked to do at once, and what comes of it (a test sets it). */
+  const instants: string[] = [];
+  const instant: { answer: InstantAnswer } = { answer: { handled: true } };
   // The microphone is not measured (talk undefined) unless a test says what it picked up.
   const activity: {
     spokeAt: number;
@@ -97,6 +108,13 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
     () => state,
     {
       send: text => sent.push(text),
+      instant: text => {
+        if (!/^(scroll (up|down)|go back|more)\W*$/i.test(text)) return null;
+        if (['queued', 'running', 'awaiting_user'].includes(state.status ?? ''))
+          return Promise.resolve({ handled: false });
+        instants.push(text);
+        return Promise.resolve(instant.answer);
+      },
       stopTask: () => (stops += 1),
       answerQuestion: (id, text) => {
         answers.push({ id, text });
@@ -138,6 +156,8 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
     silenced,
     spoken,
     stops: () => stops,
+    instants,
+    instant,
     activity,
     state,
     hear,
@@ -880,5 +900,115 @@ describe('talking GPT-Live did not hear', () => {
     talk(c);
     c.ticks(NOT_HEARD_MS + 500);
     expect(c.said.at(-1)).toEqual({ d: 'd1', text: NOT_HEARD_SPEECH });
+  });
+});
+
+/** Lets the instant command's answer come in. */
+const settled = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+// Aaron 2026-12-15: "scroll down" typed went to the main agent like any request, about seven seconds for one scroll; said
+// on a call it did nothing at all, as GPT-Live says "On it." and does not hand it over (0 of 5 live).
+describe('an instant command', () => {
+  it('is done when it is heard, with nothing for the main agent and nothing more to say', async () => {
+    const c = setup();
+    c.flow.heard('Scroll down.', 1_200);
+    await settled();
+    expect(c.instants).toEqual(['Scroll down.']);
+    expect(c.sent).toEqual([]);
+    expect(c.said).toEqual([]);
+    expect(c.notes).toEqual([{ d: null, text: INSTANT_NOTE }]);
+    expect(c.saved).toEqual(['Done at once: Scroll down.']);
+    expect(c.flow.working).toBe(false);
+    // Its words are not glued onto the next request.
+    expect(c.dropped).toEqual([1_200]);
+  });
+
+  it('is done once when GPT-Live hands it over too, before or after', async () => {
+    const c = setup();
+    c.flow.heard('Scroll down.', 1_200);
+    c.timers.advance(800);
+    c.flow.passOn({ id: 'd1', text: 'Scroll down' });
+    await settled();
+    expect(c.instants).toHaveLength(1);
+    c.timers.advance(3_000);
+    c.flow.passOn({ id: 'd2', text: 'Scroll down.' });
+    c.timers.advance(800);
+    c.flow.heard('Scroll down.', 5_200);
+    await settled();
+    expect(c.instants).toHaveLength(2);
+    expect(c.sent).toEqual([]);
+  });
+
+  it('is done again when it is said again', async () => {
+    const c = setup();
+    for (const end of [1_200, 3_000, 4_800]) {
+      c.flow.heard('Scroll down.', end);
+      await settled();
+      c.timers.advance(1_800);
+    }
+    expect(c.instants).toHaveLength(3);
+  });
+
+  it('leaves a longer request that starts the same way to the main agent', async () => {
+    const c = setup();
+    c.flow.heard('Scroll down.', 1_200);
+    c.timers.advance(2_000);
+    c.flow.passOn({ id: 'd1', text: 'Scroll down to the prices and tell me the lowest one.' });
+    await settled();
+    expect(c.sent).toEqual(['Scroll down to the prices and tell me the lowest one.']);
+  });
+
+  it('says so when there was nothing left to do', async () => {
+    const c = setup();
+    c.instant.answer = { handled: true, say: 'Already at the bottom.' };
+    c.flow.heard('Scroll down.', 1_200);
+    await settled();
+    expect(c.said).toEqual([{ d: null, text: 'Already at the bottom.' }]);
+    expect(c.sent).toEqual([]);
+  });
+
+  it('goes to the main agent when it could not be done here, and its answer is said', async () => {
+    const c = setup();
+    c.instant.answer = { handled: false };
+    c.flow.heard('Scroll down.', 1_200);
+    await settled();
+    expect(c.sent).toEqual(['Scroll down.']);
+    expect(c.flow.working).toBe(true);
+    // Handed over late: not sent twice, and the answer goes to that hand-over.
+    c.flow.passOn({ id: 'd1', text: 'Scroll down.' });
+    await settled();
+    expect(c.sent).toHaveLength(1);
+    c.status('running');
+    c.status('done', { lastReply: 'The map is at its lower edge.' });
+    expect(c.said).toEqual([{ d: 'd1', text: 'The map is at its lower edge.' }]);
+  });
+
+  it('reaches the main agent while it works, and answers its question when it waits on one', async () => {
+    const working = setup();
+    working.flow.passOn({ id: 'd1', text: 'How did the dialer do yesterday?' });
+    working.status('running');
+    working.flow.heard('Scroll down.', 9_000);
+    const typed = setup({ status: 'running' });
+    typed.flow.heard('Scroll down.', 1_200);
+    const asked = setup({ status: 'awaiting_user', question: { id: 'q1', text: 'Go on, or go back?' } });
+    asked.flow.passOn({ id: 'd1', text: 'Go back.' });
+    await settled();
+    expect([working, typed, asked].map(c => c.instants)).toEqual([[], [], []]);
+    expect(working.sent).toEqual(['How did the dialer do yesterday?', 'Scroll down.']);
+    expect(typed.sent).toEqual(['Scroll down.']);
+    expect(asked.answers).toEqual([{ id: 'q1', text: 'Go back.' }]);
+  });
+
+  it('leaves the words that answer the offer of the rest to it', async () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: "Did Harbor Tile's onboarding call happen?" });
+    c.status('running');
+    c.status('done', { lastReply: ANSWER });
+    c.speak();
+    c.ticks(READ_QUIET_MS + 1_000);
+    c.flow.passOn({ id: 'd2', text: 'More details.' });
+    await settled();
+    expect(c.instants).toEqual([]);
+    expect(c.said.at(-1)?.text).toContain('The recording');
   });
 });

@@ -1,6 +1,7 @@
 // The panel protocol: one chrome.runtime Port per panel document, commands from the panel and events from the worker.
 // The panel never reads the stores itself; it draws what the worker sends.
 import type { ReasoningEffort } from '@src/llm/catalogue';
+import type { InstantCommand, InstantOutcome } from '@src/store/instant-command';
 import type {
   Conversation,
   ConversationTopic,
@@ -82,6 +83,8 @@ export type PanelCommand =
   | { type: 'share-tab' | 'unshare-tab'; conversationId: string; tabId: number }
   /** "Screenshot of this tab": taken through the layer, answered with an `attached` event. */
   | { type: 'screenshot-tab'; tabId: number; conversationId: string | null }
+  /** "Scroll down", "go back": done at once in the tab the person looks at, answered with an `instant` event. */
+  | { type: 'instant'; id: string; tabId: number; command: InstantCommand }
   /** Voice input was used, for the usage counts. */
   | { type: 'voice-used' };
 
@@ -289,6 +292,8 @@ export type PanelEventBody =
   /** The conversation this panel now shows: its tab's, a new one, or one opened from Recent tasks. */
   | { type: 'bound'; conversationId: string | null }
   | { type: 'export'; conversationId: string; filename: string; markdown: string }
+  /** What came of an `instant` command, by its id. */
+  | { type: 'instant'; id: string; outcome: InstantOutcome }
   | { type: 'error'; message: string };
 
 export type PanelEvent = PanelEventBody & { seq: number; conversationId: string | null };
