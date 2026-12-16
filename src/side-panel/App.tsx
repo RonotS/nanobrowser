@@ -58,6 +58,8 @@ import {
 } from '@src/store/command-center';
 import type { PanelPrepCall, PanelVideoJob, PanelView } from '@src/store/command-center';
 import { commandCenterBaseUrl } from '@src/store/command-center-providers';
+import { instantCommand } from '@src/store/instant-command';
+import type { InstantOutcome, LastInstant } from '@src/store/instant-command';
 import type { TranscriptionSpec } from '@src/llm/transcribe';
 import { createModel } from '@src/llm/providers';
 import type { ChatModel } from '@src/llm/providers';
@@ -74,6 +76,17 @@ import { SideView } from './SideView';
 import { clock, prepDetails, revisionSeed, revisionTopic } from './side-view';
 import type { SideAsk } from './side-view';
 import type { VoiceTopic } from './VoiceBar';
+import type { InstantAnswer } from './voice-call-flow';
+
+/** Said when an instant command had nothing left to do; one that was done shows on the page itself. */
+const NOTHING_LEFT: Partial<Record<InstantOutcome, MessageKey>> = {
+  top: 'instant.top',
+  bottom: 'instant.bottom',
+  'no-back': 'instant.noBack',
+  'no-forward': 'instant.noForward',
+  'one-tab': 'instant.oneTab',
+};
+const INSTANT_NOTE_MS = 4_000;
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
@@ -410,6 +423,31 @@ export function App() {
     setDraftMode(next);
     void settingsStorage.set(s => ({ ...s, defaultMode: next }));
   };
+  /** The last instant command, which "again" and "a bit more" go on from, and the line shown when there was nothing to do. */
+  const lastInstant = useRef<LastInstant | null>(null);
+  const [instantNote, setInstantNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!instantNote) return undefined;
+    const timer = setTimeout(() => setInstantNote(null), INSTANT_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [instantNote]);
+  /**
+   * "Scroll down", "go back", "next tab": done at once by the worker, with no model (src/store/instant-command.ts).
+   * Null when the text is anything else. `handled: false` leaves it to the main agent, and the text is sent as usual: it
+   * could not be done here, or the agent works, and then every message is for it.
+   */
+  const tryInstant = (text: string): Promise<InstantAnswer> | null => {
+    const command = client && instantCommand(text, lastInstant.current);
+    if (!command) return null;
+    if (active) return Promise.resolve({ handled: false });
+    return client.instant(command).then(outcome => {
+      if (outcome === 'pass') return { handled: false };
+      if (outcome === 'done') lastInstant.current = { command, at: Date.now() };
+      const key = NOTHING_LEFT[outcome];
+      return { handled: true, ...(key ? { say: t(key) } : {}) };
+    });
+  };
+
   const keys = useRef({ changeMode, mode });
   keys.current = { changeMode, mode };
 
@@ -479,6 +517,8 @@ export function App() {
       shortcut?: true;
       /** Quotes that go with this message only (the voice bar's call so far), beside the composer's. */
       quotes?: Array<{ text: string; url: string; title: string }>;
+      /** For the main agent, whatever it says: an instant command that could not be done at once. */
+      forAgent?: true;
     } = {},
   ): void => {
     if (!client) return;
@@ -488,6 +528,18 @@ export function App() {
       return;
     }
     if (text.trim() === '/new') return newChat();
+    setInstantNote(null);
+    const alone = !extra.shortcut && !extra.startUrl && !extra.quotes?.length;
+    if (!active && !extra.forAgent && alone && !files.length && !quotes.length && !pendingTabs.length) {
+      const instant = tryInstant(text);
+      if (instant) {
+        void instant.then(({ handled, say }) => {
+          if (handled) setInstantNote(say ?? null);
+          else sendMessage(text, { ...extra, forAgent: true });
+        });
+        return;
+      }
+    }
     if (active && state.conversationId) {
       client.send({
         type: 'queue',
@@ -737,7 +789,8 @@ export function App() {
             [...state.entries].reverse().flatMap(e => (e.kind === 'assistant' && e.text.trim() ? [e.text] : []))[0] ??
             null
           }
-          send={(text, quote) => sendMessage(text, { quotes: [quote] })}
+          send={(text, quote) => sendMessage(text, { quotes: [quote], forAgent: true })}
+          instant={tryInstant}
           stopTask={() => {
             if (client && state.conversationId) client.send({ type: 'stop', conversationId: state.conversationId });
           }}
@@ -953,6 +1006,10 @@ export function App() {
                   {attachError ? (
                     <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">
                       {attachError}
+                    </p>
+                  ) : instantNote ? (
+                    <p className="text-xs text-nb-muted" role="status">
+                      {instantNote}
                     </p>
                   ) : autoNotice ? (
                     <AutoNotice onDone={() => setAutoNotice(false)} />

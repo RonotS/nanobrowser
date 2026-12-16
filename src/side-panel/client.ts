@@ -2,6 +2,10 @@
 // last sequence number it saw, so it gets what it missed.
 import { PANEL_PORT_NAME } from '@src/ui/protocol';
 import type { PanelCommand, PanelEvent } from '@src/ui/protocol';
+import type { InstantCommand, InstantOutcome } from '@src/store/instant-command';
+
+/** An instant command not answered by then (the worker restarted) is left to the main agent. */
+const INSTANT_WAIT_MS = 4_000;
 
 export class PanelClient {
   #port: chrome.runtime.Port | null = null;
@@ -59,6 +63,23 @@ export class PanelClient {
   onEvent(listener: (event: PanelEvent) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Has the worker do an instant command, and says what came of it. */
+  instant(command: InstantCommand): Promise<InstantOutcome> {
+    const id = crypto.randomUUID();
+    return new Promise(resolve => {
+      const end = (outcome: InstantOutcome) => {
+        clearTimeout(timer);
+        off();
+        resolve(outcome);
+      };
+      const timer = setTimeout(() => end('pass'), INSTANT_WAIT_MS);
+      const off = this.onEvent(event => {
+        if (event.type === 'instant' && event.id === id) end(event.outcome);
+      });
+      this.send({ type: 'instant', id, tabId: this.tabId, command });
+    });
   }
 
   close(): void {
