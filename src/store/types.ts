@@ -81,7 +81,14 @@ export type MessagePart =
       input: unknown;
       /** Sent back with the call in history (Gemini 3's thought signature). */
       providerOptions?: Record<string, unknown>;
+      /** The reply was cut off inside this call's text for the user; `input` holds what was kept, which is shown. */
+      cut?: true;
     }
+  /**
+   * The model's own thinking, sealed by its provider (Claude). Sent back exactly as it came, so the model goes on from
+   * it; never shown, exported or saved to Command Center.
+   */
+  | { type: 'thinking'; text: string; providerOptions: Record<string, Record<string, unknown>> }
   | { type: 'tool-result'; toolCallId: string; toolName: string; text: string; isError: boolean }
   /**
    * A file the user attached, stored as a blob with the conversation. Not sent itself: at the start of the run its
@@ -114,6 +121,8 @@ export interface MessageMeta {
   runId?: string;
   /** When the run that wrote the reply began: where the activity block's "Worked for" starts. */
   runStartedAt?: string;
+  /** The cut answer this reply goes on with, and what that was written in: the two are shown as one. */
+  continues?: { entry: string; in: 'text' | 'done' | 'answer_part' };
 }
 
 /** One line of the action ledger, written by code. */

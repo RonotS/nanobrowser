@@ -1,7 +1,9 @@
 // What the panel draws for a branch: the user's messages, the agent's replies with a row per tool call, and notices.
 // Notes for the model (app-owned messages) are not shown.
 import type { AttachmentRef, DisplayEntry, ToolRow } from '@src/ui/protocol';
+import { joinCut } from '@src/ui/join-cut';
 import type { Entry, EntryOf, RunStatus } from '@src/store/types';
+import { ANSWER_PART, SHOWN_TOOLS } from './answer';
 
 export function userText(entry: EntryOf<'message'>): string {
   return entry.message.parts
@@ -36,11 +38,53 @@ export function userDisplay(entry: EntryOf<'message'>): Extract<DisplayEntry, { 
   };
 }
 
-export function assistantDisplay(entry: EntryOf<'message'>): Extract<DisplayEntry, { kind: 'assistant' }> {
-  const text = entry.message.parts
+type AssistantDisplay = Extract<DisplayEntry, { kind: 'assistant' }>;
+
+/** What the model wrote as plain text in a reply. */
+function plainText(entry: EntryOf<'message'>): string {
+  return entry.message.parts
     .filter(p => p.type === 'text')
     .map(p => (p as { text: string }).text)
     .join('');
+}
+
+/** The calls of a reply whose text the user reads: the parts of an answer, and what was kept of a cut `done`. */
+function shownCalls(entry: EntryOf<'message'>): string[] {
+  return entry.message.parts.flatMap(p => {
+    if (p.type !== 'tool-call' || !(p.toolName === ANSWER_PART || (p.toolName === 'done' && p.cut))) return [];
+    const text = (p.input as Record<string, unknown> | null)?.[SHOWN_TOOLS[p.toolName]];
+    return typeof text === 'string' && text.trim() ? [text] : [];
+  });
+}
+
+/** Whether a reply was cut off inside its `done`: what it shows stands only if the next reply goes on with it. */
+const isCutDone = (entry: EntryOf<'message'>) =>
+  entry.message.parts.some(p => p.type === 'tool-call' && p.toolName === 'done' && p.cut);
+
+/**
+ * A cut answer with the reply that goes on with it (`meta.continues`), as one entry: the rest of the text joins on, and
+ * the reply's steps are added. After a cut call, what the reply wrote before the call with the rest only led up to it.
+ */
+export function continueDisplay(into: AssistantDisplay, entry: EntryOf<'message'>): AssistantDisplay {
+  const next = assistantDisplay(entry);
+  const shown = shownCalls(entry);
+  const finishes = entry.message.parts.some(p => p.type === 'tool-call' && p.toolName === 'done');
+  const plain = plainText(entry);
+  const text =
+    entry.meta?.continues?.in === 'text'
+      ? [joinCut(into.text, plain), ...shown].join('\n\n')
+      : joinCut(into.text, shown.length ? shown.join('\n\n') : finishes ? '' : plain);
+  return {
+    ...into,
+    text,
+    at: next.at,
+    stopReason: next.stopReason ?? into.stopReason,
+    tools: [...into.tools, ...next.tools],
+  };
+}
+
+export function assistantDisplay(entry: EntryOf<'message'>): AssistantDisplay {
+  const text = [plainText(entry), ...shownCalls(entry)].filter(t => t.trim()).join('\n\n');
   const tools: ToolRow[] = entry.message.parts
     .filter(p => p.type === 'tool-call')
     .map(p => {
@@ -65,14 +109,30 @@ export function assistantDisplay(entry: EntryOf<'message'>): Extract<DisplayEntr
 export function toDisplay(branch: Entry[]): DisplayEntry[] {
   const out: DisplayEntry[] = [];
   const rows = new Map<string, ToolRow>();
+  // The cut `done` that nothing has gone on with yet.
+  let cutDone: string | null = null;
+  const place = (id: string | null | undefined) =>
+    id ? out.findIndex(d => d.kind === 'assistant' && d.id === id) : -1;
   for (const e of branch) {
     if (e.type === 'message') {
       if (e.appOwned) continue;
       if (e.message.role === 'user') {
+        cutDone = null;
         out.push(userDisplay(e));
       } else if (e.message.role === 'assistant') {
-        const display = assistantDisplay(e);
+        const at = place(e.meta?.continues?.entry);
+        const display = at >= 0 ? continueDisplay(out[at] as AssistantDisplay, e) : assistantDisplay(e);
         for (const row of display.tools) rows.set(row.toolCallId, row);
+        if (at >= 0) {
+          out[at] = display;
+          // Its last words are in: the plain text of the end, not another call.
+          if (!e.message.parts.some(p => p.type === 'tool-call')) cutDone = null;
+          continue;
+        }
+        // The model went on with other work instead, and gives the whole answer later: the cut one goes.
+        const left = place(cutDone);
+        if (left >= 0) out[left] = { ...(out[left] as AssistantDisplay), text: '' };
+        cutDone = isCutDone(e) ? e.id : null;
         out.push(display);
       } else {
         for (const p of e.message.parts) {

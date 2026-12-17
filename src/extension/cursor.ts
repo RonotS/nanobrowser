@@ -12,6 +12,7 @@
 import type { Attacher, CdpPort } from '@src/browser-control';
 import { settingsStorage } from '@src/store/settings';
 import type { RunStatus } from '@src/store/types';
+import { override } from './override';
 
 export interface CursorPoint {
   x: number;
@@ -206,13 +207,7 @@ export function watchPointerInput(
       };
       // Everything but `cdp` is the attachment's own, read from it: the developer test panel reads properties of the
       // concrete connection (its Puppeteer page) that the interface does not name.
-      return new Proxy(attachment, {
-        get(target, prop) {
-          if (prop === 'cdp') return cdp;
-          const value: unknown = Reflect.get(target, prop, target);
-          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-        },
-      });
+      return override(attachment, { cdp });
     },
   };
 }

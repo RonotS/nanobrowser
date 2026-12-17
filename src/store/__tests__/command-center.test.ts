@@ -65,6 +65,21 @@ describe('the tools Command Center lists', () => {
     ]);
   });
 
+  it("keeps Command Center's mark on a change that runs at once, and only when it is exactly that mark", async () => {
+    stubChrome();
+    const { usableTools } = await import('../command-center');
+    const tools = usableTools([
+      { name: 'send_back_launch_work', _meta: { 'kinetic-scaling/runs-at-once': true } },
+      { name: 'approve_launch_step', _meta: { 'kinetic-scaling/runs-at-once': 'yes' } },
+      { name: 'add_client_note' },
+    ]);
+    expect(tools.map(t => [t.name, t.readOnly, t.runsAtOnce])).toEqual([
+      ['send_back_launch_work', false, true],
+      ['approve_launch_step', false, undefined],
+      ['add_client_note', false, undefined],
+    ]);
+  });
+
   it('makes a PKCE pair Command Center can check (S256)', async () => {
     stubChrome();
     const { pkcePair } = await import('../command-center');

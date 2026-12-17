@@ -10,6 +10,7 @@ import { NOTE_LABEL } from './records';
 type UserPart = { type: 'text'; text: string } | { type: 'image'; image: string; mediaType: string };
 type AssistantPart =
   | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string; providerOptions: never }
   | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown; providerOptions?: never };
 type ToolPart = {
   type: 'tool-result';
@@ -23,6 +24,8 @@ export interface ContextOptions {
   vision: boolean;
   /** Actions still unverified: the ledger marks their lines. */
   unverified?: ReadonlySet<string>;
+  /** Claude: the thinking it sent with its replies goes back to it, where it came. */
+  thinking?: boolean;
 }
 
 /** The messages of a branch, with the elisions of `context_edit` entries applied. */
@@ -109,6 +112,24 @@ export function groupResults(entries: Array<EntryOf<'message'>>): Array<EntryOf<
 
 /** How many of the newest screenshots are sent; older ones are left out. */
 export const KEEP_SCREENSHOTS = 3;
+/** With thinking sent back, screenshots pile up to this many, or this many characters, before the old ones go. */
+export const MAX_SCREENSHOTS = 9;
+const MAX_SCREENSHOT_CHARS = 5_000_000;
+
+/**
+ * Where the screenshots that are sent begin. Leaving one out changes the conversation from there on, and Claude's
+ * thinking holds only in the conversation it was written in: with one left out at every new screenshot, nothing after
+ * it would ever be kept. So with thinking the old ones go several at a time, always at the same points.
+ */
+export function firstScreenshot(sizes: number[], thinking: boolean): number {
+  if (!thinking) return Math.max(0, sizes.length - KEEP_SCREENSHOTS);
+  let first = 0;
+  for (let n = 1; n <= sizes.length; n++) {
+    const chars = sizes.slice(first, n).reduce((a, b) => a + b, 0);
+    if (n - first > MAX_SCREENSHOTS || chars > MAX_SCREENSHOT_CHARS) first = Math.max(first, n - KEEP_SCREENSHOTS);
+  }
+  return first;
+}
 
 /** Converts a branch to the AI SDK's messages. */
 export function toModelMessages(branch: Entry[], options: ContextOptions): ModelMessage[] {
@@ -124,7 +145,9 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
       .filter(p => isFile(p) && (p.type === 'image' ? options.vision : !elided.has(e.id)))
       .map(p => ({ p, screenshot: e.message.role === 'tool' })),
   );
-  const shots = new Set(found.filter(i => i.screenshot).slice(-KEEP_SCREENSHOTS));
+  const taken = found.filter(i => i.screenshot);
+  const sizes = taken.map(i => (i.p.type === 'image' ? i.p.data.length : 0));
+  const shots = new Set(taken.slice(firstScreenshot(sizes, !!options.thinking)));
   const keep = new Set<MessagePart>(
     found
       .filter(i => !i.screenshot || shots.has(i))
@@ -158,6 +181,8 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
     } else if (m.role === 'assistant') {
       const content: AssistantPart[] = [];
       for (const p of m.parts) {
+        if (p.type === 'thinking' && options.thinking)
+          content.push({ type: 'reasoning', text: p.text, providerOptions: p.providerOptions as never });
         if (p.type === 'text' && p.text) content.push({ type: 'text', text: p.text });
         if (p.type === 'tool-call') {
           content.push({
@@ -202,7 +227,7 @@ export function contextChars(messages: ModelMessage[], system = ''): number {
       continue;
     }
     for (const p of m.content as Array<Record<string, unknown>>) {
-      if (p.type === 'text') chars += String(p.text).length;
+      if (p.type === 'text' || p.type === 'reasoning') chars += String(p.text).length;
       else if (p.type === 'image' || p.type === 'file') chars += 6000;
       else if (p.type === 'tool-call') chars += JSON.stringify(p.input ?? {}).length + String(p.toolName).length;
       else if (p.type === 'tool-result') chars += String((p.output as { value?: unknown })?.value ?? '').length;

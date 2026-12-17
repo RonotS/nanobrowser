@@ -9,6 +9,7 @@ import { toolsForRun } from '@src/agent/tools';
 import type { AgentTool } from '@src/agent/tools';
 import {
   argumentHelp,
+  asksFirst,
   CC_ACTION,
   CC_READ,
   commandCenterAgentTools,
@@ -121,9 +122,12 @@ import { PageBorder, injectBorder, listenForBorder } from './border';
 import { PageComments, listenForComments } from './comments';
 import { PageCursor, injectCursor, listenForCursor } from './cursor';
 import { runInstant } from './instant';
-import { addPromptRoute, controllerReady, watchPointer } from './layer';
+import { addPromptRoute, controllerReady, ownInput, watchPointer } from './layer';
 import { Permissions } from './permissions';
+import { injectPersonWatch, listenForPerson, PersonWatch } from './person-input';
 import { PromptBroker } from './prompt-broker';
+import { RunPause } from './run-pause';
+import { StayAwake } from './stay-awake';
 import { notifyFinished, notifyNeeds } from './notify';
 import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
@@ -177,6 +181,11 @@ export class RunManager {
    */
   #adVideoBatches = new Map<string, AdVideoBatch>();
   #records = new Map<string, RunRecord>();
+  /** Each working run's pause, for when the person uses the page it works in (./run-pause). */
+  #pauses = new Map<string, RunPause>();
+  readonly person: PersonWatch;
+  /** Keeps the worker through a model's long silence (./stay-awake). */
+  #awake = new StayAwake();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
   readonly border: PageBorder;
@@ -231,6 +240,17 @@ export class RunManager {
     // The layer's mouse input reaches the page after the cursor got there (./cursor, watchPointerInput).
     watchPointer((tabId, input) => this.cursor.input(tabId, input));
     void this.cursor.start().catch(() => undefined);
+    this.person = new PersonWatch(
+      {
+        inject: injectPersonWatch,
+        used: (tabId, how) => {
+          const conversationId = this.#conversationOfSessionTab(tabId);
+          if (conversationId) this.#pauses.get(conversationId)?.used({ tabId, how });
+        },
+      },
+      ownInput,
+    );
+    listenForPerson(this.person);
     this.comments = new PageComments({
       conversationOf: tabId => this.scope.conversationOf(tabId),
       tabsOf: conversationId => this.scope.tabsOf(conversationId),
@@ -383,6 +403,22 @@ export class RunManager {
         }
       },
     };
+  }
+
+  /** A run's pause: the card in its chat, and the listening in the tab it acts in. */
+  #pauseOf(conversationId: string, record: RunRecord, signal: AbortSignal): RunPause {
+    const card = () => this.broker.promptsOf(conversationId).find(p => p.kind === 'paused');
+    return new RunPause({
+      working: () => record.status === 'running' && !signal.aborted,
+      answering: () => !!this.journal.streaming(conversationId)?.answer,
+      open: use => this.broker.open(conversationId, 'paused', { how: use.how }, signal, { tabId: use.tabId }),
+      close: () => {
+        const open = card();
+        if (open) void this.broker.answer(open.id, 'continue');
+      },
+      watch: tabId => this.person.watch(tabId),
+      unwatch: tabId => this.person.unwatch(tabId),
+    });
   }
 
   /** The conversation's layer session for a run, holding the tabs bound to it. */
@@ -619,6 +655,8 @@ export class RunManager {
         queue.push({ id: command.id, text: command.text, attachments: [], at: new Date().toISOString() });
         this.#queues.set(command.conversationId, queue);
         this.#emitQueue(command.conversationId);
+        // A run paused because the person used the page goes on with what they say.
+        this.#pauses.get(command.conversationId)?.goOn();
         // The run ended between the panel's send and now: nothing would take the message, and it waited under "Sent
         // when the current action finishes" for good (Marlon, Dec 9 2026). It goes now, as the next message.
         if (!this.#runs.has(command.conversationId) && !this.#closing.has(command.conversationId)) {
@@ -1293,7 +1331,7 @@ export class RunManager {
         isError: true,
       };
     }
-    if (!tool.readOnly && (this.#modes.get(conversationId) ?? 'ask') === 'ask') {
+    if (asksFirst(tool, this.#modes.get(conversationId) ?? 'ask')) {
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'cc-action',
@@ -1785,13 +1823,15 @@ export class RunManager {
         commandCenter: commandCenter.prompt,
       });
       const unverified = new Set(((await getRun(conversationId))?.debt ?? []).map(d => d.toolCallId));
-      const result = await runCompaction({
+      const compaction = runCompaction({
         conversationId,
         model,
         fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
         unverified,
         messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified }),
       });
+      this.#awake.keep(compaction);
+      const result = await compaction;
       if (model.reasoningDropped) await this.#notice(conversationId, REASONING_DROPPED, 'info');
       if (!result) {
         await this.#notice(conversationId, 'Nothing to compact yet: the conversation is still short.', 'info');
@@ -1958,8 +1998,11 @@ export class RunManager {
         const tools = toolsForRun({
           vision: model.profile.vision,
           agentTools: [...commandCenter.agentTools, ...(helper ? [] : helperAgentTools())],
+          helper,
         });
-        const port = layerPort(session, this.border, this.cursor);
+        const pause = this.#pauseOf(conversationId, record, controller.signal);
+        this.#pauses.set(conversationId, pause);
+        const port = layerPort(session, this.border, this.cursor, pause);
         const loop = new AgentLoop({
           conversationId,
           runId,
@@ -1977,6 +2020,7 @@ export class RunManager {
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
           layer: port,
           host: this.#host(conversationId, session),
+          pause,
           signal: controller.signal,
           emit: event => this.emit(conversationId, event),
           turnCap: settings.turnCap,
@@ -2027,6 +2071,8 @@ export class RunManager {
         }
         this.#runs.delete(conversationId);
         this.#records.delete(conversationId);
+        this.#pauses.get(conversationId)?.end();
+        this.#pauses.delete(conversationId);
         this.broker.withdrawAll(conversationId);
         // Notes that came after the run's last turn (a helper's result) stay in the chat for its next run.
         for (const text of this.#notes.get(conversationId)?.splice(0) ?? []) {
@@ -2050,6 +2096,7 @@ export class RunManager {
       }
     })();
     this.#runs.set(conversationId, { runId, controller, done });
+    this.#awake.keep(done, () => this.#records.get(conversationId)?.status === 'running');
     void this.#watchdog();
     void done.then(() => this.#watchdog());
   }

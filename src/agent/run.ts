@@ -1,6 +1,6 @@
 // One run of the agent in a conversation. `runChat` has no tools: one model call, its reply written as a message entry.
 // Chrome is reached only through what is passed in.
-import { plainError, streamTurn } from '@src/llm';
+import { plainError, REASONING_EFFORTS, streamTurn } from '@src/llm';
 import type { ChatModel, LearntFacts, ModelProfile, ReasoningEffort, TurnResult, WireEffort } from '@src/llm';
 import { requestOutputLimit, wireEffort } from '@src/llm/profiles';
 import { activeBranch, appendEntry, newId } from '@src/store/conversations';
@@ -21,6 +21,8 @@ export interface ResolvedModel {
    * of the run, by every call that reads this handle. Never stored.
    */
   reasoningDropped?: boolean;
+  /** The server refused the thinking sent back to it: none is sent for the rest of the run. Never stored. */
+  thinkingRefused?: boolean;
   /**
    * Keeps what a run learnt about the model on its entry: None refused,
    * images refused, the output limit taken after a refused one, and a window
@@ -32,6 +34,18 @@ export interface ResolvedModel {
 /** What a call sends about reasoning: the run's effort, or another (the summary's None), as the model takes it. */
 export function sentEffort(model: ResolvedModel, effort: ReasoningEffort = model.reasoning): WireEffort | undefined {
   return model.reasoningDropped ? undefined : wireEffort(model.profile, effort);
+}
+
+/** Whether the model's thinking goes back to it with the conversation: Claude's, as Anthropic asks. */
+export function sendsThinking(model: ResolvedModel): boolean {
+  return model.chat.spec.kind === 'anthropic' && !model.thinkingRefused;
+}
+
+/** The effort for a reply that was all thinking before: Medium for the first time after, then Low. */
+export function lessEffort(effort: ReasoningEffort, times: number): ReasoningEffort {
+  if (!times || effort === 'none') return effort;
+  const order = REASONING_EFFORTS;
+  return times === 1 && order.indexOf(effort) > order.indexOf('medium') ? 'medium' : 'low';
 }
 
 /** What a call sends, with Low's value to try once if the server refuses None's. */
@@ -50,6 +64,7 @@ export function turnEffort(
  */
 export function learnFrom(model: ResolvedModel, reply: TurnResult): void {
   if (reply.reasoningDropped) model.reasoningDropped = true;
+  if (reply.thinkingRefused) model.thinkingRefused = true;
   if (reply.noneRefused) {
     model.profile = { ...model.profile, reasoning: 'always' };
     model.learn?.({ acceptsNone: false });

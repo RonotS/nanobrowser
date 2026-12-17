@@ -10,6 +10,7 @@ import {
   defaults,
   findRow,
   isCloudEndpoint,
+  OPENROUTER_OUTPUT_LIMIT,
   OUTPUT_LIMIT,
   REASONING_EFFORTS,
   rows,
@@ -294,10 +295,10 @@ describe('documented model windows and vision (2026-10-10)', () => {
   ];
   it.each(facts)('%s %s', (kind, modelName, contextWindow, vision) => {
     const baseUrl = kind === 'openai-compatible' ? CLOUD_URL : undefined;
-    // No row states an output limit: every model gets the fixed one.
+    // No row states an output limit: every model gets the fixed one, and OpenRouter, which holds its price back, less.
     expect(resolveProfile({ kind, modelName, baseUrl })).toMatchObject({
       contextWindow,
-      maxOutput: OUTPUT_LIMIT,
+      maxOutput: kind === 'openrouter' ? OPENROUTER_OUTPUT_LIMIT : OUTPUT_LIMIT,
       vision,
     });
   });

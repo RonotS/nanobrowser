@@ -12,6 +12,8 @@ import './panel-cards';
 import './panel-tabs';
 import './panel-run';
 import './instant';
+import './page-pause';
+import './long-answer';
 import './panel-helpers';
 import './page-border';
 import './page-comments';

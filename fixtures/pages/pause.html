@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Harbor Tile order</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        min-height: 2400px;
+      }
+      .list {
+        width: 300px;
+        height: 90px;
+        overflow-y: scroll;
+        border: 1px solid #94a3b8;
+      }
+      .list div {
+        height: 900px;
+      }
+      iframe {
+        display: block;
+        width: 420px;
+        height: 130px;
+        border: 1px solid #94a3b8;
+      }
+      p {
+        margin: 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      // ?inner: the part of the form in a frame on another site (127.0.0.1). The Slow button keeps the page busy for
+      // two seconds as it is pressed, so Chrome's answer to the press, and the event's handlers, come late.
+      const inner = new URLSearchParams(location.search).has('inner');
+      document.body.innerHTML = inner
+        ? '<p><label>Code <input id="code" /></label></p><p><button type="button" id="check">Check code</button></p>'
+        : `<h1>Harbor Tile order</h1>
+          <p><label>Name <input id="name" /></label> <label>City <input id="city" /></label></p>
+          <p><label>Notes <textarea id="notes" rows="2" cols="40"></textarea></label></p>
+          <p><label>Size <select id="size"><option>Small</option><option>Large</option></select></label>
+            <label><input type="checkbox" id="rush" /> Rush</label></p>
+          <p><button type="button" id="add">Add tile</button> <button type="button" id="slow">Slow tile</button>
+            <a href="/c-states.html">States</a></p>
+          <p id="count">Tiles: 0</p>
+          <div class="list" id="list"><div>Tiles in stock</div></div>
+          <iframe title="Code" src="http://127.0.0.1:${location.port}/pause.html?inner"></iframe>`;
+      let count = 0;
+      const add = () => (document.querySelector('#count').textContent = `Tiles: ${++count}`);
+      document.querySelector('#add')?.addEventListener('click', add);
+      document.querySelector('#slow')?.addEventListener('pointerdown', () => {
+        const end = performance.now() + 2000;
+        while (performance.now() < end);
+      });
+      document.querySelector('#slow')?.addEventListener('click', add);
+    </script>
+  </body>
+</html>

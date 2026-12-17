@@ -393,6 +393,8 @@ export function App() {
   const askInput = state.prompts.find(p => p.kind === 'ask-input');
   const voiceQuestion =
     askInput && typeof askInput.data.message === 'string' ? { id: askInput.id, text: askInput.data.message } : null;
+  /** The run paused because the person used the page: "continue", said in a voice call, lets it go on. */
+  const pausedCard = state.prompts.find(p => p.kind === 'paused');
   const ratingCard = useRatingCard(state.conversationId, state.startedAt, active, !!whatsNew);
   /** Sends a command the user gave that starts a run; with the rating card showing, it is their Maybe later. */
   const startRun = (command: PanelCommand) => {
@@ -798,6 +800,8 @@ export function App() {
           answerQuestion={(promptId, text) =>
             client?.send({ type: 'answer', promptId, answer: { outcome: 'continue', data: text } })
           }
+          paused={!!pausedCard}
+          goOn={() => pausedCard && client?.send({ type: 'answer', promptId: pausedCard.id, answer: 'continue' })}
           onClose={() => {
             setVoiceOpen(false);
             setVoiceTopic(null);

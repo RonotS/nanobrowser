@@ -83,6 +83,14 @@ export function isBrokenStream(error: unknown): boolean {
   return unwrapped instanceof TypeError;
 }
 
+/**
+ * A 400 about the thinking sent back with the conversation: a block whose signature does not hold, or one bound to
+ * another conversation. Anthropic's wording can change, so it is matched loosely; the request then goes without it.
+ */
+export function refusesThinking(status: number | undefined, message: string): boolean {
+  return status === 400 && /signature|block_binding|thinking-binding|thinking`? blocks?\b/i.test(message);
+}
+
 /** The delay a `Retry-After` (seconds or a date) or `retry-after-ms` header asks for, in milliseconds. */
 export function retryAfterMs(error: unknown, now = Date.now()): number | undefined {
   const unwrapped = unwrapError(error);

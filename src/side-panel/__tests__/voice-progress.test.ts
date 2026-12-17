@@ -7,6 +7,7 @@ import {
   answerEnd,
   FIRST_PROGRESS_MS,
   isBackchannel,
+  isGoOn,
   isNo,
   isPlainStop,
   isPlainYes,
@@ -362,6 +363,13 @@ describe('stopping the voice', () => {
       expect(isTalkOver(t), t).toBe(false);
     for (const t of ['Stop.', 'Wait.', 'No.', 'Which one is approved?', 'Okay so who joined?', 'Hold on.'])
       expect(isTalkOver(t), t).toBe(true);
+  });
+
+  it('knows "continue" to a paused run from a message that has more in it', () => {
+    for (const t of ['Continue.', 'Okay, go ahead.', 'Yes, keep going.', "I'm done, you can go on now.", 'Resume.'])
+      expect(isGoOn(t), t).toBe(true);
+    for (const t of ['Continue with Northgate.', "Don't continue.", 'Okay.', 'Wait, go on.', 'Stop.', 'Not done yet.'])
+      expect(isGoOn(t), t).toBe(false);
   });
 
   it('answers the offer only on a yes and nothing more', () => {

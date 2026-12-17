@@ -2,16 +2,29 @@
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
-import { partialStringField, plainError, requestOutputLimit, streamTurn } from '@src/llm';
+import { plainError, requestOutputLimit, streamTurn } from '@src/llm';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
-import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
+import { activeBranch, appendEntry, getEntries, putEntry } from '@src/store/conversations';
 import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
 import { addUsage, ZERO_USAGE } from '@src/store/types';
 import type { AgentEvent, ToolRow } from '@src/ui/protocol';
 import { contextChars, toModelMessages } from './context';
 import { browserState } from './header';
-import { assistantDisplay, userDisplay } from './display';
-import type { HostPort, LayerPort } from './ports';
+import {
+  ANSWER_PART,
+  ANSWER_UNFINISHED,
+  GO_ON_NOTE,
+  MAX_CONTINUES,
+  MAX_RETHINKS,
+  NOT_KEPT_NOTE,
+  ReplyView,
+  resumeNote,
+  RETHINK_NOTE,
+  SHOWN_TOOLS,
+} from './answer';
+import type { Kept, OpenAnswer } from './answer';
+import { assistantDisplay, continueDisplay, userDisplay } from './display';
+import type { HostPort, LayerPort, PausePort, PersonUse } from './ports';
 import { note, RunWriter, storedResult } from './records';
 import {
   announcedNextStep,
@@ -28,7 +41,7 @@ import { contextThreshold, elisionChunk, hardLimit, planElision } from './elisio
 import { runCompaction, runShorten } from './compaction';
 import { attachmentBytes, attachmentParts, readAttachment } from './attachments';
 import { CC_READ, CC_RESULT_PAGE, GO_TO } from './command-center';
-import { learnFrom, turnEffort } from './run';
+import { learnFrom, lessEffort, sendsThinking, turnEffort } from './run';
 import type { ResolvedModel } from './run';
 import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
 import type { AgentTool, ToolKind } from './tools';
@@ -49,9 +62,9 @@ export const STEERING_NOTE =
 export const CONTEXT_LIMIT =
   "This conversation no longer fits the model's context. Start a new conversation, or choose a model with a larger window.";
 
-/** A reply that was all reasoning: cut by the output limit before any text or call. */
+/** Every try at a reply went on thinking until it was cut off, with less thinking asked for each time. */
 export const CUT_BEFORE_ANYTHING =
-  "The model's reply was cut before it said anything. Try again, or choose a lower reasoning effort.";
+  'The model was cut off while still thinking, three times in a row, before it wrote anything. Ask for one piece of the job at a time.';
 
 /** The notice when a server refused the reasoning option and the run went on without it. */
 export const REASONING_DROPPED = 'This model did not take the reasoning setting; continuing without it.';
@@ -73,6 +86,17 @@ export interface Request {
   chars: number;
 }
 
+/** How a reply that was cut off goes on; none when it ended well, or its calls are simply made again. */
+type AfterCut =
+  /** Inside its answer: what was written is kept, and the next reply goes on with it. */
+  | 'answer'
+  /** After some text, before the next step was complete. */
+  | 'between'
+  /** With nothing the user could read: it was still thinking. */
+  | 'nothing';
+
+type Reply = TurnResult & { afterCut?: AfterCut };
+
 export interface LoopOptions {
   conversationId: string;
   runId: string;
@@ -83,6 +107,8 @@ export interface LoopOptions {
   tools: AgentTool[];
   layer: LayerPort;
   host: HostPort;
+  /** The pause when the person uses the page the run works in. */
+  pause?: PausePort;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   turnCap: number;
@@ -147,7 +173,15 @@ const SKIP_CHANGED = 'skipped: the page changed; observe before acting.';
 const SKIP_STEERING = 'skipped: the user sent a message.';
 const SKIP_ABORTED = 'aborted: the user stopped the run.';
 const CUT_REPLY =
-  'error: your reply was cut off by the output limit, so this call was not run. Re-issue it with complete arguments.';
+  'error: your reply was cut off by the output limit, so this call was not run. Re-issue it with complete arguments. If its text is too long for one reply, split it over several calls.';
+const PART_SHOWN =
+  'shown to the user. Write the next part now; when nothing is left, call done with one or two sentences, without repeating the parts.';
+
+/** What the model is told after a pause: the person used the page, and what they did there stands. */
+export function personNote(use: PersonUse): string {
+  const did = use.how === 'click' ? 'clicked' : 'typed';
+  return `the user ${did} on the page in tab ${use.tabId} while you worked, which paused you, and then let you go on. The page may have changed. What they did there stands: do not undo it or do it again.`;
+}
 
 /** Refs a mutation's diff removed: a later call on one of them is skipped. */
 export function removedRefs(result: Result | undefined): Set<string> {
@@ -188,6 +222,52 @@ export function stopsBatch(call: ToolCallRequest, outcome: CallOutcome): boolean
   return false;
 }
 
+/**
+ * A reply as it is stored: its pieces in the order they came, since Claude's thinking holds only in its place. What was
+ * left out of a cut answer is left out here too, so the conversation sent next is the one stored.
+ */
+function partsOf(reply: Reply, kept: Kept | null): MessagePart[] {
+  const failed = reply.finish === 'aborted' || !!reply.error;
+  const text: MessagePart[] = reply.text ? [{ type: 'text', text: reply.text }] : [];
+  if (failed) return text;
+  const calls = new Map(
+    reply.toolCalls.map((c): [string, MessagePart] => [
+      c.toolCallId,
+      {
+        type: 'tool-call',
+        toolCallId: c.toolCallId,
+        toolName: c.toolName,
+        input: c.input ?? {},
+        ...(c.providerOptions ? { providerOptions: c.providerOptions } : {}),
+        ...(c === kept?.call ? { cut: true as const } : {}),
+      },
+    ]),
+  );
+  if (reply.afterCut === 'nothing') return [];
+  let order = reply.order ?? [];
+  if (!order.some(p => p.type === 'thinking')) {
+    return [...(kept?.in === 'text' ? [{ type: 'text' as const, text: kept.text }] : text), ...calls.values()];
+  }
+  // What came after the last text was on its way to a step that never ran.
+  if (reply.afterCut === 'between' || kept?.in === 'text')
+    order = order.slice(0, order.findLastIndex(p => p.type === 'text' && p.text.trim()) + 1);
+  let spare = kept?.in === 'text' ? reply.text.length - kept.text.length : 0;
+  const out: MessagePart[] = [];
+  for (const p of [...order].reverse()) {
+    if (p.type === 'tool-call') {
+      const call = calls.get(p.toolCallId);
+      if (call) out.unshift(call);
+      calls.delete(p.toolCallId);
+    } else if (p.type === 'text') {
+      const left = p.text.slice(0, Math.max(0, p.text.length - spare));
+      spare -= p.text.length - left.length;
+      if (left) out.unshift({ type: 'text', text: left });
+    } else out.unshift(p);
+  }
+  // A call cut by the connection never ended, so it has no place in the order: it is the last thing written.
+  return [...out, ...calls.values()];
+}
+
 export class AgentLoop {
   readonly writer: RunWriter;
   #usage: Usage = ZERO_USAGE;
@@ -222,6 +302,13 @@ export class AgentLoop {
   #refusedForSize = false;
   /** The notice for a refused reasoning option was written: once per run. */
   #droppedNoted = false;
+  /** The answer that was cut off, for the next reply to go on with. */
+  #open: OpenAnswer | null = null;
+  /** The cut answer the last reply went on with. */
+  #joined: OpenAnswer | null = null;
+  /** Cuts in a row: of one answer, and of replies that were all thinking. */
+  #cuts = 0;
+  #rethinks = 0;
 
   get debt(): DebtEntry[] {
     return this.#debt;
@@ -392,7 +479,11 @@ export class AgentLoop {
   async prepareRequest(): Promise<Request> {
     const branch = await activeBranch(this.options.conversationId);
     const messages = this.transformContext(
-      toModelMessages(branch, { vision: this.options.model.profile.vision, unverified: this.#unverified() }),
+      toModelMessages(branch, {
+        vision: this.options.model.profile.vision,
+        unverified: this.#unverified(),
+        thinking: sendsThinking(this.options.model),
+      }),
     );
     const tools = this.options.tools;
     const chars =
@@ -817,7 +908,8 @@ export class AgentLoop {
     const request = await this.prepareRequest();
     const reply = await this.#stream({ ...request, tools: [DONE_TOOL] });
     if (reply === 'aborted' || reply.error) return failedEnd;
-    const call = reply.toolCalls.find(c => c.toolName === 'done' && !c.invalid);
+    // A summary cut off here has no next reply to go on in: what there is of it is shown already.
+    const call = reply.afterCut ? undefined : reply.toolCalls.find(c => c.toolName === 'done' && !c.invalid);
     for (const c of reply.toolCalls) {
       const text = c === call ? 'done: the run ends.' : 'skipped: only done was available.';
       await this.#record({ call: c, kind: 'control', text, isError: c !== call, skipped: c !== call });
@@ -848,8 +940,12 @@ export class AgentLoop {
       await this.firstTurn();
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
-        await this.#deliverSteering();
-        await this.storeHeader();
+        // Nothing comes between a cut answer and its rest.
+        if (!this.#open) {
+          await this.#tellOfPause();
+          await this.#deliverSteering();
+          await this.storeHeader();
+        }
         const request = await this.prepareRequest();
         const check = await this.prepareNextTurn(request);
         if (check.stop) return this.#end({ status: 'failed', outcome: 'failed', reason: check.stop, cause: 'context' });
@@ -894,36 +990,97 @@ export class AgentLoop {
           const reason = plainError(message, providerError.status, providerError.network);
           return this.#end({ status: 'failed', outcome: 'failed', reason, cause: 'provider', providerError });
         }
-        // A reply that spent its whole allowance reasoning ends the turn as an error, not a silent success.
-        if (reply.finish === 'length' && !reply.text && !reply.toolCalls.length) {
-          return this.#end({ status: 'failed', outcome: 'failed', reason: CUT_BEFORE_ANYTHING, cause: 'cut' });
-        }
         this.#overflowStage = 0;
         const outcomes = await this.#runBatch(reply);
         if (signal.aborted && !outcomes.some(o => o.done)) return this.#end({ status: 'stopped' });
-        const end = await this.finishTurn(reply, outcomes);
+        if (reply.afterCut) {
+          const end = await this.#goOn(reply.afterCut);
+          if (end) return this.#end(end);
+          continue;
+        }
+        this.#cuts = 0;
+        this.#rethinks = 0;
+        const joined = this.#joined;
+        const end =
+          joined?.in === 'done' && !reply.toolCalls.length
+            ? await this.#endOfAnswer(joined)
+            : await this.finishTurn(reply, outcomes);
         if (end) {
           // done's summary is the answer the user reads, written as the agent's message, under the id it streamed
-          // under, so the panel carries on revealing it rather than starting again.
+          // under, so the panel carries on revealing it rather than starting again. The rest of a cut answer joins it.
           if (end.summary) {
+            const whole = joined?.in === 'done' ? joined : null;
             const entry = await this.writer.message(
               { role: 'assistant', parts: [{ type: 'text', text: end.summary }] },
-              this.#summaryId ? { id: this.#summaryId } : undefined,
+              whole
+                ? { meta: { continues: { entry: whole.display.id, in: 'done' } } }
+                : this.#summaryId
+                  ? { id: this.#summaryId }
+                  : undefined,
             );
-            emit({ type: 'message_end', entry: assistantDisplay(entry) });
+            const shown = whole ? continueDisplay(whole.display, entry) : assistantDisplay(entry);
+            emit({ type: 'message_end', entry: shown });
+            if (whole) end.summary = shown.text;
           }
           return this.#end(end);
         }
         // A summary that streamed for a done the loop refused (or could not read) is not the answer: it goes.
-        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '', answer: true });
+        if (joined?.in === 'done') await this.#dropAnswer(joined);
+        else if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '', answer: true });
       }
     } finally {
       emit({ type: 'agent_end', runId: this.options.runId });
     }
   }
 
+  /**
+   * After a reply that was cut off: what the next request needs to go on from it, or the run's end when that has been
+   * tried often enough. A cut call was told in its own result (`#runBatch`).
+   */
+  async #goOn(after: AfterCut): Promise<LoopEnd | null> {
+    const ended = { usage: this.#usage, turns: this.#turns };
+    if (after === 'nothing') {
+      if (++this.#rethinks > MAX_RETHINKS)
+        return { status: 'failed', outcome: 'failed', reason: CUT_BEFORE_ANYTHING, cause: 'cut', ...ended };
+      await this.writer.appNote(RETHINK_NOTE);
+      return null;
+    }
+    if (++this.#cuts > MAX_CONTINUES) {
+      this.#open = null;
+      await this.#noteOnce('unfinished', ANSWER_UNFINISHED);
+      return { status: 'done', outcome: 'partial', cause: 'cut', ...ended };
+    }
+    if (after === 'between') await this.writer.appNote(GO_ON_NOTE);
+    else if (this.#resume.inText) await this.writer.appNote(this.#resume.note);
+    return null;
+  }
+
+  /** The rest of a cut `done` came as plain text: the answer is whole, with the outcome the cut call gave. */
+  async #endOfAnswer(joined: OpenAnswer): Promise<LoopEnd> {
+    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
+    await this.#retireLostTabs();
+    const given = joined.outcome ?? (this.#mutated ? 'partial' : 'success');
+    const outcome = given === 'success' && this.#debt.some(d => d.state === 'open') ? 'partial' : given;
+    return { status: outcome === 'failed' ? 'failed' : 'done', outcome, usage: this.#usage, turns: this.#turns };
+  }
+
+  /** The model went on with other work after a cut `done`, or that `done` was refused: the whole answer comes later. */
+  async #dropAnswer(answer: OpenAnswer): Promise<void> {
+    this.options.emit({ type: 'message_end', entry: { ...answer.display, text: '' } });
+    await this.writer.appNote(NOT_KEPT_NOTE);
+  }
+
   #end(end: Partial<LoopEnd> & { status: RunStatus }): LoopEnd {
     return { usage: this.#usage, turns: this.#turns, ...end };
+  }
+
+  /** What the person did in a pause that is over, when no call's result said it. */
+  #personUse: PersonUse | null = null;
+
+  async #tellOfPause(): Promise<void> {
+    const use = this.options.pause?.take() ?? this.#personUse;
+    this.#personUse = null;
+    if (use) await this.writer.appNote(`${personNote(use)} Take a snapshot before acting on it.`);
   }
 
   async #deliverSteering(): Promise<void> {
@@ -939,47 +1096,19 @@ export class AgentLoop {
     for (const text of this.options.takeNotes?.() ?? []) await this.writer.appNote(text);
   }
 
-  /** One model call; the reply is written when its stream ends, partial text kept on Stop. */
-  async #stream(request: Request): Promise<TurnResult | 'aborted'> {
+  /**
+   * One model call; the reply is written when its stream ends, partial text kept on Stop. A reply that was cut off is
+   * written with what is kept of it, and `afterCut` says how the run goes on.
+   */
+  async #stream(request: Request): Promise<Reply | 'aborted'> {
     const { emit, model, signal } = this.options;
     const { messages, tools } = request;
-    const id = newId();
-    const began = Date.now();
-    emit({ type: 'message_start', id });
-    let text = '';
-    // done's summary, shown as the model writes it, under an id of its own that the answer then keeps.
-    this.#summaryId = '';
-    let summaryCall = '';
-    let summary = '';
-    const showSummary = (input: { toolCallId: string; json: string }) => {
-      if (summaryCall && input.toolCallId !== summaryCall) return;
-      const next = partialStringField(input.json, 'summary');
-      if (!next || next === summary) return;
-      if (!summaryCall) {
-        summaryCall = input.toolCallId;
-        // What the model wrote before the answer keeps its place above it.
-        if (text) {
-          emit({
-            type: 'message_end',
-            entry: {
-              kind: 'assistant',
-              id,
-              text,
-              at: new Date().toISOString(),
-              durationMs: Date.now() - began,
-              ...(this.options.startedAt ? { runStartedAt: this.options.startedAt } : {}),
-              tools: [],
-            },
-          });
-        }
-        this.#summaryId = newId();
-        emit({ type: 'message_start', id: this.#summaryId, answer: true });
-      }
-      summary = next;
-      emit({ type: 'message_update', id: this.#summaryId, text: summary, answer: true });
-    };
-    const { reasoning, noneRetry } = turnEffort(model);
-    const reply = await streamTurn({
+    const open = this.#open;
+    this.#open = null;
+    this.#joined = null;
+    const view = new ReplyView(emit, open, this.options.startedAt);
+    const { reasoning, noneRetry } = turnEffort(model, lessEffort(model.reasoning, this.#rethinks));
+    const got = await streamTurn({
       chat: model.chat,
       system: this.options.system,
       messages,
@@ -988,22 +1117,13 @@ export class AgentLoop {
       reasoning,
       noneRetry,
       signal,
-      onTextDelta: delta => {
-        text += delta;
-        // Text after the answer began is written with the reply when its stream ends.
-        if (!summaryCall) emit({ type: 'message_update', id, text });
-      },
-      onToolInput: { tools: [DONE_TOOL.name], update: showSummary },
+      onTextDelta: delta => view.onText(delta),
+      onToolInput: { tools: Object.keys(SHOWN_TOOLS), update: input => view.onCall(input) },
       // The reply was cut off part way and is asked again: what the panel showed of it goes.
-      onRestart: () => {
-        text = '';
-        emit({ type: 'message_update', id, text });
-        if (this.#summaryId) emit({ type: 'message_update', id: this.#summaryId, text: '', answer: true });
-        this.#summaryId = '';
-        summaryCall = '';
-        summary = '';
-      },
+      onRestart: () => view.restart(),
+      canContinue: () => view.canContinue(),
     });
+    const { reply, kept } = this.#afterCut(got, view);
     learnFrom(model, reply);
     if (reply.reasoningDropped) await this.#noteDropped();
     if (reply.imagesDropped) await this.#noteOnce('images', IMAGES_DROPPED);
@@ -1012,19 +1132,14 @@ export class AgentLoop {
       this.#usage = addUsage(this.#usage, { ...ZERO_USAGE, ...reply.usage });
       this.#reported = { input: reply.usage.input, chars: request.chars };
     }
-    const parts: MessagePart[] = [];
-    if (reply.text) parts.push({ type: 'text', text: reply.text });
-    if (reply.finish !== 'aborted' && !reply.error) {
-      for (const c of reply.toolCalls) {
-        parts.push({
-          type: 'tool-call',
-          toolCallId: c.toolCallId,
-          toolName: c.toolName,
-          input: c.input ?? {},
-          ...(c.providerOptions ? { providerOptions: c.providerOptions } : {}),
-        });
-      }
-    }
+    const parts = partsOf(reply, kept);
+    this.#summaryId = view.summaryId;
+    this.#joined = open && view.goesOn(reply) && reply.afterCut !== 'nothing' ? open : null;
+    // A cut `done` with nothing above it is shown where it streamed; the rest then streams there too.
+    const alone = kept?.in === 'done' && !this.#joined && parts.every(p => p.type !== 'text' || !p.text.trim());
+    const onlyDone = alone && reply.toolCalls.length === 1;
+    const id = onlyDone ? view.summaryId : view.id;
+    this.#replyId = this.#joined?.display.id ?? id;
     if (parts.length) {
       const entry = await this.writer.message(
         { role: 'assistant', parts },
@@ -1032,6 +1147,7 @@ export class AgentLoop {
           id,
           meta: {
             model: model.ref,
+            ...(this.#joined ? { continues: { entry: this.#joined.display.id, in: this.#joined.in } } : {}),
             ...(sent && !reply.reasoningDropped ? { reasoning: sent } : {}),
             usage: reply.usage ? { ...ZERO_USAGE, ...reply.usage } : undefined,
             durationMs: reply.durationMs,
@@ -1040,10 +1156,57 @@ export class AgentLoop {
           },
         },
       );
-      emit({ type: 'message_end', entry: assistantDisplay(entry) });
+      const display = this.#joined ? continueDisplay(this.#joined.display, entry) : assistantDisplay(entry);
+      emit({ type: 'message_end', entry: display });
+      if (kept) {
+        // The rest of a cut `done` that came as plain text, and was cut as well, is still that answer.
+        const of = this.#joined?.in === 'done' ? 'done' : kept.in;
+        const outcome = kept.outcome ?? this.#joined?.outcome;
+        this.#open = { in: of, display, ...(outcome ? { outcome } : {}) };
+        this.#resume = {
+          inText: kept.in === 'text',
+          note: resumeNote(kept.in, reply.finish === 'interrupted' ? 'interrupted' : 'length', kept.text),
+        };
+        // The answer streamed in a place of its own, and is now kept with what stands above it.
+        if (view.summaryId && view.summaryId !== display.id)
+          emit({ type: 'message_update', id: view.summaryId, text: '', answer: true });
+      }
     }
-    this.#replyId = id;
+    // The next reply did other work instead of going on with the answer.
+    if (open?.in === 'done' && !this.#joined && reply.finish !== 'aborted' && !reply.error)
+      if (reply.afterCut === 'nothing') this.#open = open;
+      else await this.#dropAnswer(open);
+    else if (open && reply.afterCut === 'nothing') this.#open = open;
     return reply.finish === 'aborted' ? 'aborted' : reply;
+  }
+
+  /** What the next request says to go on from the cut answer: as a note after its text, or as the cut call's result. */
+  #resume = { inText: false, note: '' };
+
+  /**
+   * What a reply that was cut off leaves: its answer so far, when it was cut inside one; its text, when it was cut on
+   * the way to the next step; or nothing. Calls that came whole before a limit still run when they only show text.
+   */
+  #afterCut(got: TurnResult, view: ReplyView): { reply: Reply; kept: Kept | null } {
+    const limit = got.finish === 'length';
+    if (got.error || (!limit && got.finish !== 'interrupted')) return { reply: got, kept: null };
+    const kept = view.keep(got);
+    const parts = got.toolCalls.filter(c => !c.invalid && c.toolName === ANSWER_PART);
+    if (kept) {
+      const toolCalls = kept.call ? [...parts, kept.call] : [];
+      return { reply: { ...got, toolCalls, afterCut: 'answer' }, kept };
+    }
+    // Every call came whole, and all of them are the answer's: the cut took nothing from them.
+    if (got.toolCalls.length && got.toolCalls.every(c => !c.invalid && c.toolName in SHOWN_TOOLS))
+      return { reply: { ...got, finish: 'tool-calls' }, kept: null };
+    // Other calls cut by the limit are answered one by one, for the model to make again.
+    if (limit && got.toolCalls.length) return { reply: got, kept: null };
+    const between = !!got.text.trim() && got.lastIn !== 'text';
+    if (!between) view.restart();
+    return {
+      reply: { ...got, text: between ? got.text : '', toolCalls: [], afterCut: between ? 'between' : 'nothing' },
+      kept: null,
+    };
   }
 
   #replyId = '';
@@ -1105,7 +1268,7 @@ export class AgentLoop {
   }
 
   /** Runs a reply's calls under the execution policy; every call gets a result. */
-  async #runBatch(reply: TurnResult): Promise<CallOutcome[]> {
+  async #runBatch(reply: Reply): Promise<CallOutcome[]> {
     const calls = reply.toolCalls;
     const outcomes: CallOutcome[] = [];
     const skipRest = async (from: number, text: string) => {
@@ -1121,6 +1284,18 @@ export class AgentLoop {
         await this.#record(o);
       }
     };
+    if (reply.afterCut === 'answer') {
+      // The parts before the cut one are whole; the cut call's result says how to go on with it.
+      for (const call of calls) {
+        const o: CallOutcome =
+          call === calls.at(-1)
+            ? { call, kind: kindOf(call.toolName, {}), text: this.#resume.note, isError: false }
+            : await this.#execute(call);
+        outcomes.push(o);
+        await this.#record(o);
+      }
+      return outcomes;
+    }
     if (reply.finish === 'length') {
       await skipRest(0, CUT_REPLY);
       return outcomes;
@@ -1137,6 +1312,21 @@ export class AgentLoop {
       }
       const call = runnable[i];
       const kind = kindOf(call.toolName, (call.input ?? {}) as Record<string, unknown>);
+      const onPage = kind === 'mutate' || kind === 'wait';
+      // Paused because the person uses the page: every call waits but `done`, which only ends the run.
+      if (this.options.pause && call.toolName !== 'done') {
+        this.#personUse = (await this.options.pause.enter(onPage)) ?? this.#personUse;
+        if (this.options.signal.aborted) continue;
+      }
+      // A page action chosen before the person used the page is not run: the model sees the page as it is now first.
+      if (onPage && this.#personUse) {
+        const o = await this.#notRun(call, kind, this.#personUse);
+        this.#personUse = null;
+        outcomes.push(o);
+        await this.#record(o);
+        await skipRest(i + 1, SKIP_CHANGED);
+        return outcomes;
+      }
       if (kind === 'read') {
         // Consecutive reads run in parallel.
         let j = i;
@@ -1181,11 +1371,41 @@ export class AgentLoop {
     return outcomes;
   }
 
+  /** A page action the pause kept from running: what the person did, and the page as it is now. */
+  async #notRun(call: ToolCallRequest, kind: ToolKind, use: PersonUse): Promise<CallOutcome> {
+    const text = `not run: ${personNote(use)}\n${await this.#pageNow(use)}`;
+    return { call, kind, text, isError: true, skipped: true };
+  }
+
+  /** The page the person used, as it is after a pause. */
+  async #pageNow(use: PersonUse): Promise<string> {
+    const seen = await this.options.layer.call('snapshot', { tabId: use.tabId }, this.options.signal);
+    if (seen.page) this.#seen.set(seen.page.tabId, seen.page.url);
+    return cutText(seen.text, RESULT_CAP, `… the result was cut at ${RESULT_CAP} characters.`);
+  }
+
   /** Whether the user has sent a message while the run works. Set by the extension. */
   hasSteering: () => boolean = () => false;
 
+  /**
+   * Runs a call. A page action the person's own click or key breaks into stops there (the pause's signal), waits until
+   * they let the run go on, and its result says so, with the page as it is then.
+   */
   async #execute(call: ToolCallRequest): Promise<CallOutcome> {
-    const { emit, signal } = this.options;
+    const { pause, signal } = this.options;
+    const kind = kindOf(call.toolName, (call.input ?? {}) as Record<string, unknown>);
+    if (!pause || (kind !== 'mutate' && kind !== 'wait')) return this.#dispatch(call, signal);
+    const paused = pause.signal;
+    const outcome = await this.#dispatch(call, AbortSignal.any([signal, paused]));
+    if (!paused.aborted || signal.aborted) return outcome;
+    const use = await pause.enter(true);
+    if (!use || signal.aborted) return outcome;
+    const text = [outcome.text, `interrupted: ${personNote(use)}`, await this.#pageNow(use)].join('\n');
+    return { ...outcome, text, handover: true };
+  }
+
+  async #dispatch(call: ToolCallRequest, signal: AbortSignal): Promise<CallOutcome> {
+    const { emit } = this.options;
     const args = (call.input ?? {}) as Record<string, unknown>;
     const kind = kindOf(call.toolName, args);
     emit({ type: 'tool_execution_start', messageId: this.#replyId, row: this.#row(call, 'running') });
@@ -1196,6 +1416,11 @@ export class AgentLoop {
     let outcome: CallOutcome;
     if (call.toolName === 'done') {
       outcome = await this.#judgeDone(call, kind, args);
+    } else if (call.toolName === ANSWER_PART) {
+      // It was shown while it was written, and is stored with the reply.
+      outcome = String(args.text ?? '').trim()
+        ? { call, kind, text: PART_SHOWN, isError: false }
+        : { call, kind, text: 'error: the part is empty; give its text.', isError: true };
     } else if (call.toolName === 'upload') {
       // The model names attached files by id; the wrapper turns them into bytes for the layer.
       const { attachmentIds, ...rest } = args;

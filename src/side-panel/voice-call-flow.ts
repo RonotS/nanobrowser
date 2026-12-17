@@ -35,6 +35,7 @@ import {
   progressDue,
   progressSpeech,
   READ_IN_FULL_NOTE,
+  isGoOn,
   readBackRequest,
   readStep,
   sameWords,
@@ -64,6 +65,8 @@ export function endSpeech(status: RunStatus, answer: string | null | undefined):
 
 /** Said when the main agent waits for the person to approve or do a step in the side panel. */
 export const APPROVAL_SPEECH = 'It needs your OK in the side panel before it goes on.';
+/** Said when the run paused because the person used the page it works in. */
+export const PAUSED_SPEECH = "I've paused while you use the page. Say continue when you want me to go on.";
 /** Told to the voice (not said) when work starts, so it does not make up the answer meanwhile. */
 export const WORKING_NOTE =
   'The main agent is working on what the person just asked. Its answer is not in yet: do not guess it, and do not say it is done.';
@@ -157,6 +160,8 @@ export interface FlowView {
   status: RunStatus;
   /** A question the main agent asked the person and still waits on. */
   question: { id: string; text: string } | null;
+  /** The run paused because the person used the page it works in. */
+  paused?: boolean;
   /** The main agent's latest answer. */
   lastReply: string | null;
   helpersWorking: number;
@@ -184,6 +189,8 @@ export interface FlowActions {
   stopTask(): void;
   /** Answers the main agent's open question; false when it cannot be answered from here. */
   answerQuestion(id: string, text: string): boolean;
+  /** Lets a run go on that paused because the person used the page. */
+  goOn?(): void;
   /** Notes a line in the saved call. */
   remember(text: string): void;
 }
@@ -320,6 +327,7 @@ export class CallFlow {
     }
     this.timers.clear(this.#ownTimer);
     this.#ownTimer = null;
+    if (this.#goOn(delegation.id, text)) return;
     if (this.#instant(delegation.id, text, 'handed')) return;
     this.#forAgent(delegation.id, text);
   }
@@ -349,6 +357,20 @@ export class CallFlow {
     if (!done || done.how === how || now - done.at > HANDLED_MS || looseText(done.text) !== looseText(text))
       return false;
     this.#instantDone = null;
+    return true;
+  }
+
+  /**
+   * "Continue" to a run that paused because the person used the page: it goes on, with no message in the chat. GPT-Live
+   * may answer it by itself, as it does "stop", so it is done when it is heard or handed over, whichever is first.
+   */
+  #goOn(delegation: string | null, text: string): boolean {
+    if (!this.view().paused || !this.act.goOn || !isGoOn(text)) return false;
+    this.#handled = { text, at: this.timers.now() };
+    if (delegation && this.#task) this.#task.delegation = delegation;
+    this.act.goOn();
+    this.act.remember(`Told to go on: ${text}`);
+    this.voice()?.note(delegation ?? this.#task?.delegation ?? this.#lastDelegation, WORKING_NOTE);
     return true;
   }
 
@@ -499,7 +521,7 @@ export class CallFlow {
       this.voice()?.dropHeard(endMs);
       return;
     }
-    if (this.#instant(this.#lastDelegation, text, 'heard')) {
+    if (this.#goOn(null, text) || this.#instant(this.#lastDelegation, text, 'heard')) {
       this.voice()?.dropHeard(endMs);
       return;
     }
@@ -552,7 +574,7 @@ export class CallFlow {
         this.#waitTimer = this.timers.set(() => {
           if (this.#task !== pending || pending.waiting || this.voice() !== voice) return;
           pending.waiting = true;
-          this.#say(pending.delegation, APPROVAL_SPEECH);
+          this.#say(pending.delegation, this.view().paused ? PAUSED_SPEECH : APPROVAL_SPEECH);
         }, APPROVAL_WAIT_MS);
       }
     } else if (status === 'running') {
@@ -823,7 +845,7 @@ export class CallFlow {
       seconds: pending?.since ? (now - pending.since) / 1_000 : 0,
       question: view.question?.text ?? null,
       waiting: view.status === 'awaiting_user' && !view.question,
-      waitingText: APPROVAL_SPEECH,
+      waitingText: view.paused ? PAUSED_SPEECH : APPROVAL_SPEECH,
       helpers: view.helpersWorking,
     });
   }

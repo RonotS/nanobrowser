@@ -106,10 +106,12 @@ export interface ToolRow {
 
 /**
  * The rows of a run's activity block: the outline the loop sent with the user's message comes first, as the page the
- * agent read, and a `done` that went through is left out, since the answer below it says as much.
+ * agent read, and a `done` or a part of the answer that went through is left out, since the answer below it says as
+ * much.
  */
 export function runRows(tools: ToolRow[], opened?: { messageId: string }): ToolRow[] {
-  const rows = tools.filter(r => r.tool !== 'done' || r.status === 'failed' || r.status === 'skipped');
+  const shownBelow = (r: ToolRow) => r.tool === 'done' || r.tool === 'answer_part';
+  const rows = tools.filter(r => !shownBelow(r) || r.status === 'failed' || r.status === 'skipped');
   if (!opened) return rows;
   const read: ToolRow = {
     toolCallId: `opened:${opened.messageId}`,
@@ -205,7 +207,7 @@ export interface HelperItem {
 
 export interface OpenPrompt {
   id: string;
-  kind: 'write-card' | 'handover' | 'ask-takeover' | 'ask-input' | 'save-file' | 'confirm' | 'cc-action';
+  kind: 'write-card' | 'handover' | 'ask-takeover' | 'ask-input' | 'save-file' | 'confirm' | 'cc-action' | 'paused';
   conversationId: string;
   tabId?: number;
   /** Everything the card shows; fixed titles and lines are the panel's own strings. */

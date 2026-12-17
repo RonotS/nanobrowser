@@ -131,6 +131,8 @@ export function VoiceBar({
   stopTask,
   question = null,
   answerQuestion,
+  paused = false,
+  goOn,
   onClose,
   saveHistory = true,
   topic = null,
@@ -153,6 +155,10 @@ export function VoiceBar({
   question?: { id: string; text: string } | null;
   /** Answers that question with what the person said. */
   answerQuestion?: (id: string, text: string) => void;
+  /** The run paused because the person used the page it works in. */
+  paused?: boolean;
+  /** Lets that run go on. */
+  goOn?: () => void;
   onClose: () => void;
   /** Save the call to Command Center (off in a temporary chat). */
   saveHistory?: boolean;
@@ -207,6 +213,8 @@ export function VoiceBar({
     saveHistory,
     question,
     answerQuestion,
+    paused,
+    goOn,
     helpersWorking,
     status,
     progress,
@@ -255,6 +263,7 @@ export function VoiceBar({
           }),
         instant: text => latest.current.instant?.(text) ?? null,
         stopTask: () => latest.current.stopTask(),
+        goOn: () => latest.current.goOn?.(),
         answerQuestion: (id, text) => {
           if (!latest.current.answerQuestion) return false;
           latest.current.answerQuestion(id, text);

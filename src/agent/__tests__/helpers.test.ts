@@ -109,6 +109,7 @@ describe('the helper tools (2026-12-03)', () => {
     expect(waitingText('ask-takeover', { message: 'Sign in.' })).toBe('a step in its tab: Sign in.');
     expect(waitingText('write-card', {})).toBe('an OK in its chat');
     expect(waitingText('save-file', {})).toBe('an OK to save a file, in its chat');
+    expect(waitingText('paused', { how: 'click' })).toMatch(/^the user, who is using its page/);
   });
 
   it("a helper chat's title names its job", () => {

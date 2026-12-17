@@ -251,17 +251,34 @@ describe('the summary call', () => {
 describe('a reply that is all reasoning', () => {
   const allReasoning: ScriptedReply = { finish: 'length', usage: { input: 100, output: 400, reasoning: 400 } };
 
-  it('ends the turn as an error before a mutation', async () => {
-    const { loop } = await setup([allReasoning], { support: 'optional' });
+  it('is asked again with less thinking each time, and then ends the run as an error', async () => {
+    const { loop, scripted } = await setup([allReasoning, allReasoning, allReasoning], {
+      reasoning: 'xhigh',
+      support: 'always',
+    });
     expect(await loop.run()).toMatchObject({ status: 'failed', outcome: 'failed', reason: CUT_BEFORE_ANYTHING });
+    expect(scripted.calls.map(c => c.reasoning)).toEqual(['xhigh', 'medium', 'low']);
   });
 
-  it('and after one', async () => {
+  it('goes back to the conversation’s effort once a reply came through', async () => {
     const layer = new FakeLayer({ click: () => ok('clicked', { receipt: receipt() }) });
-    const { loop } = await setup([{ toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] }, allReasoning], {
-      support: 'optional',
-      layer,
-    });
+    const { loop, scripted } = await setup(
+      [
+        allReasoning,
+        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
+        { toolCalls: [call('done', { outcome: 'partial', summary: 'Clicked.' }, 'd')] },
+      ],
+      { reasoning: 'xhigh', support: 'always', layer },
+    );
+    expect(await loop.run()).toMatchObject({ status: 'done', summary: 'Clicked.' });
+    expect(scripted.calls.map(c => c.reasoning)).toEqual(['xhigh', 'medium', 'xhigh']);
+    expect(JSON.stringify(scripted.calls[1].prompt.at(-1))).toContain('Think less this time');
+  });
+
+  it('ends it after a page action too', async () => {
+    const layer = new FakeLayer({ click: () => ok('clicked', { receipt: receipt() }) });
+    const click = { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] };
+    const { loop } = await setup([click, allReasoning, allReasoning, allReasoning], { support: 'optional', layer });
     expect(await loop.run()).toMatchObject({ status: 'failed', reason: CUT_BEFORE_ANYTHING });
   });
 });

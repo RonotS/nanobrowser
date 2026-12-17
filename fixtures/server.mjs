@@ -207,8 +207,10 @@ async function handle(req, res) {
 }
 
 // A fake OpenAI-compatible model, so the extension's provider path can be checked with no network and no key.
-// A scripted reply is { text?, toolCalls?: [{ name, input }], finish?, status?, error?, delayMs?, when? }. A reply with
-// `when` goes only to a request whose messages contain that text, so two runs at once (a main agent and its helper)
+// A scripted reply is { text?, toolCalls?: [{ name, input, cutAt? }], finish?, status?, error?, delayMs?, quietMs?,
+// reasoning?, drop?, when? }. `reasoning` is streamed before the text; `quietMs` is a silence after the reply has begun,
+// as a long thought is; `cutAt` ends a tool call's input after that many characters; `drop` closes the connection where
+// the reply would have ended, without an end. A reply with `when` goes only to a request whose messages contain that text, so two runs at once (a main agent and its helper)
 // each get their own replies; the others go in order, to any request.
 async function handleLlm(req, res, path) {
   if (path === '/__llm/script' && req.method === 'POST') {
@@ -356,25 +358,28 @@ async function handleLlm(req, res, path) {
     })}\n\n`;
   res.write(chunk({ role: 'assistant' }));
   const text = reply.text ?? '';
+  for (const piece of (reply.reasoning ?? '').match(/[\s\S]{1,24}/g) ?? []) {
+    res.write(chunk({ reasoning_content: piece }));
+    await new Promise(r => setTimeout(r, 15));
+  }
+  if (reply.quietMs) await new Promise(r => setTimeout(r, reply.quietMs));
   // A few deltas, so streaming is exercised.
   for (const piece of text.match(/[\s\S]{1,12}/g) ?? []) {
     res.write(chunk({ content: piece }));
     await new Promise(r => setTimeout(r, 15));
   }
-  (reply.toolCalls ?? []).forEach((call, index) =>
-    res.write(
-      chunk({
-        tool_calls: [
-          {
-            index,
-            id: call.id ?? `call_${index + 1}`,
-            type: 'function',
-            function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) },
-          },
-        ],
-      }),
-    ),
-  );
+  for (const [index, call] of (reply.toolCalls ?? []).entries()) {
+    const input = JSON.stringify(call.input ?? {}).slice(0, call.cutAt);
+    // In pieces when it is cut, as a model writes it; whole otherwise.
+    const pieces = call.cutAt ? (input.match(/[\s\S]{1,24}/g) ?? ['']) : [input];
+    for (const [i, piece] of pieces.entries()) {
+      const head = i ? {} : { id: call.id ?? `call_${index + 1}`, type: 'function' };
+      const fn = { ...(i ? {} : { name: call.name }), arguments: piece };
+      res.write(chunk({ tool_calls: [{ index, ...head, function: fn }] }));
+      if (call.cutAt) await new Promise(r => setTimeout(r, 15));
+    }
+  }
+  if (reply.drop) return void res.destroy();
   const finish = reply.finish ?? (reply.toolCalls?.length ? 'tool_calls' : 'stop');
   const promptChars = JSON.stringify(body.messages ?? []).length;
   res.write(
