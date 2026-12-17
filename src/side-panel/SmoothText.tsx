@@ -35,6 +35,16 @@ export function revealCut(text: string, count: number): string {
 }
 
 /**
+ * The part of `text` to show, with the web address at its end whole as far as it has arrived: an address shown letter by
+ * letter would be a link to half of it until the rest is in.
+ */
+export function wholeAddress(visible: string, text: string): string {
+  const word = visible.slice(Math.max(visible.lastIndexOf(' '), visible.lastIndexOf('\n')) + 1);
+  if (visible.length >= text.length || !/https?:\/\//i.test(word)) return visible;
+  return visible + /^\S*/.exec(text.slice(visible.length))![0];
+}
+
+/**
  * How far each text has been revealed in this panel, by id, so a reply carries on where its streaming view stopped.
  * Every text shown here is in it from its first render.
  */
@@ -97,7 +107,7 @@ export const SmoothMarkdown = memo(function SmoothMarkdown({
   text: string;
   streaming: boolean;
 }) {
-  const visible = useSmoothText(id, text, streaming);
+  const visible = wholeAddress(useSmoothText(id, text, streaming), text);
   return <Markdown text={streaming || visible.length < text.length ? settleMarkdown(visible) : visible} />;
 });
 

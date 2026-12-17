@@ -3,7 +3,7 @@
 // user's message, on hover: its time, Copy, Edit and Restart from here. Under an answer, always: Copy and its time.
 // Retry after an error. A new turn keeps the question in view; the view follows the answer as it reveals while the
 // reader is at the bottom, and stays put once they scroll up, with a jump-to-latest arrow.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AttachmentRef, DisplayEntry, ToolRow } from '@src/ui/protocol';
 import { runRows } from '@src/ui/protocol';
@@ -11,6 +11,7 @@ import { AttachmentChips } from './Composer';
 import { t, useLanguage } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import en from '@src/ui/locales/en.json';
+import { LinkedText } from './Markdown';
 import { SmoothMarkdown } from './SmoothText';
 import { Activity, phaseOf } from './Activity';
 import { messageTime, messageTimeFull } from './message-time';
@@ -83,8 +84,8 @@ export function Transcript({
 }: {
   entries: DisplayEntry[];
   streaming: { id: string; text: string } | null;
-  /** Set while the run works: when it began, and whether it waits for the user's answer. */
-  live?: { startedAt?: string; waiting: boolean };
+  /** Set while the run works: when it began, whether it waits for the user's answer, and the long call it writes. */
+  live?: { startedAt?: string; waiting: boolean; writing?: string | null };
   footer?: ReactNode;
   actions?: MessageActions;
 }) {
@@ -95,12 +96,17 @@ export function Transcript({
   const follow = useRef(true);
   const lastTop = useRef(0);
   const lastUser = [...entries].reverse().find(e => e.kind === 'user')?.id;
+  const toEnd = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    follow.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+    setAtBottom(true);
+  }, []);
 
   // A new question scrolls to the bottom, so it is in view while the answer streams.
-  useEffect(() => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastUser]);
+  useEffect(toEnd, [lastUser, toEnd]);
 
   // Stay at the bottom while the transcript grows (an answer reveals a few characters a frame) or the view shrinks,
   // unless the reader scrolled up.
@@ -108,12 +114,12 @@ export function Transcript({
     const el = scroller.current;
     if (!el || !content.current) return;
     const observer = new ResizeObserver(() => {
-      if (follow.current) el.scrollTop = el.scrollHeight;
+      if (follow.current) toEnd();
     });
     observer.observe(content.current);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [toEnd]);
 
   const now = useMinute();
   const { items, floor } = group(entries);
@@ -139,10 +145,9 @@ export function Transcript({
         className="h-full overflow-y-auto p-4"
         onScroll={e => {
           const el = e.currentTarget;
-          // Scrolling up leaves the bottom at once; coming back down near the end picks it up again.
           const up = el.scrollTop < lastTop.current;
           lastTop.current = el.scrollTop;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < (up ? 2 : 40);
+          follow.current = follows(follow.current, up, el.scrollHeight - el.scrollTop - el.clientHeight);
           setAtBottom(follow.current);
         }}>
         <div ref={content}>
@@ -154,7 +159,7 @@ export function Transcript({
                   now={now}
                   streaming={item.kind === 'run' && (item === current || hasReply(item, streaming)) ? streaming : null}
                   pending={item === current ? pending : null}
-                  live={item === current ? { waiting: !!live?.waiting } : undefined}
+                  live={item === current ? { waiting: !!live?.waiting, writing: live?.writing } : undefined}
                   settled={index < settledBefore}
                   actions={actions}
                   retry={item === lastItem && item.kind === 'notice' && item.tone === 'error'}
@@ -169,17 +174,25 @@ export function Transcript({
         <button
           type="button"
           aria-label={t('panel.jumpToLatest')}
+          data-role="jump"
           title={t('panel.jumpToLatest')}
           className="absolute bottom-3 left-1/2 flex size-8 -translate-x-1/2 items-center justify-center rounded-full border border-nb-border bg-nb-bg text-nb-muted shadow-pop transition-colors hover:bg-nb-surface hover:text-nb-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent"
-          onClick={() => {
-            const el = scroller.current;
-            if (el) el.scrollTop = el.scrollHeight;
-          }}>
+          onClick={toEnd}>
           <ArrowDownIcon size={16} />
         </button>
       ) : null}
     </div>
   );
+}
+
+/**
+ * Whether the view goes on following after a scroll that left `below` pixels under it. Scrolling up leaves the bottom at
+ * once; coming back down near the end picks it up again. Any other scroll is the view's own, heard of only after more was
+ * added below it, and changes nothing: the line "Thinking…" (40 px) under a new question used to end the following.
+ */
+export function follows(following: boolean, up: boolean, below: number): boolean {
+  if (below < (up ? 2 : 40)) return true;
+  return following && !up;
 }
 
 /** Whether the streaming text is one of the run's replies. */
@@ -257,7 +270,7 @@ function ItemView({
   streaming: { id: string; text: string } | null;
   /** The answer being written that has no entry yet, shown at the end of the working run. */
   pending: { id: string; text: string } | null;
-  live?: { waiting: boolean };
+  live?: { waiting: boolean; writing?: string | null };
   /** The run this block belongs to has stopped. */
   settled: boolean;
   actions?: MessageActions;
@@ -562,7 +575,10 @@ function UserMessage({
             <span className="block truncate text-nb-muted">{q.title || q.url}</span>
           </blockquote>
         ))}
-        {text}
+        {/* One child of the column, so the words around a link stay on its line. */}
+        <span>
+          <LinkedText text={text} />
+        </span>
         <AttachmentChips files={(attachments ?? []).map(ref => ({ ref }))} />
       </div>
       {/* Over the gap below the message, shown on hover or while a button in it has focus; the buttons stay in place
@@ -610,7 +626,7 @@ function RunView({
   now: number;
   streaming: { id: string; text: string } | null;
   pending: { id: string; text: string } | null;
-  live?: { waiting: boolean };
+  live?: { waiting: boolean; writing?: string | null };
   settled: boolean;
 }) {
   const { replies, opened, start } = item;
@@ -635,7 +651,8 @@ function RunView({
     <div className="flex flex-col gap-2 text-sm" data-role="assistant">
       <Activity
         rows={rows}
-        phase={live ? phaseOf(rows, live.waiting) : undefined}
+        phase={live ? phaseOf(rows, live.waiting, !!live.writing || texts.some(r => r.streaming && r.text)) : undefined}
+        writing={live?.writing}
         start={start}
         end={last ? Date.parse(last.at) : undefined}
       />

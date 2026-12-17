@@ -7,15 +7,22 @@
 // A long job also goes out in parts (`answer_part`): each piece is a reply of its own, with the whole limit to itself,
 // and the user reads it while the next one is written.
 import { partialStringField } from '@src/llm';
-import type { ToolCallRequest, TurnResult } from '@src/llm';
+import type { ToolCallRequest, TurnResult, WrittenCall } from '@src/llm';
 import { newId } from '@src/store/conversations';
 import type { AgentEvent, DisplayEntry } from '@src/ui/protocol';
 import { joinCut } from '@src/ui/join-cut';
+import { CC_ACTION, CC_READ } from './command-center';
 
 export const ANSWER_PART = 'answer_part';
 
 /** The tools whose text is for the user, with the argument that holds it: shown while the model writes it. */
 export const SHOWN_TOOLS: Readonly<Record<string, string>> = { done: 'summary', [ANSWER_PART]: 'text' };
+
+/**
+ * From how many characters on a call counts as something being written (a page, a document, a file), which the user is
+ * told: it shows only once it is finished, up to a minute later. Shorter ones are over before they could be read.
+ */
+const LONG_CALL = 300;
 
 /** How many times one answer is gone on with after a cut, and how many times a reply of only thinking is asked again. */
 export const MAX_CONTINUES = 3;
@@ -108,6 +115,7 @@ export class ReplyView {
   readonly id = newId();
   #text = '';
   #bubbles: Bubble[] = [];
+  #writing: string | null = null;
   readonly #began = Date.now();
 
   constructor(
@@ -169,6 +177,16 @@ export class ReplyView {
     });
   }
 
+  /** A long call is being written: the panel says so, by the tool's name (Command Center's own, for one of its). */
+  onWriting({ toolName, head, chars }: WrittenCall): void {
+    if (chars < LONG_CALL || toolName in SHOWN_TOOLS) return;
+    const inner = toolName === CC_ACTION || toolName === CC_READ ? /^\s*\{\s*"tool"\s*:\s*"(\w+)"/.exec(head) : null;
+    const tool = inner?.[1] ?? toolName;
+    if (tool === this.#writing) return;
+    this.#writing = tool;
+    this.emit({ type: 'writing', tool });
+  }
+
   #begin(tool: string): Bubble {
     const joins = this.open?.in === tool && !this.#bubbles.length;
     // Parts are shown in the reply's own entry, after what the model wrote before them. The answer gets an entry of
@@ -224,6 +242,8 @@ export class ReplyView {
       this.emit({ type: 'message_update', id, text: '', ...(answer ? { answer: true as const } : {}) });
     }
     if (open) this.emit({ type: 'message_update', id: open.display.id, text: open.display.text });
+    if (this.#writing) this.emit({ type: 'writing', tool: null });
+    this.#writing = null;
     this.#text = '';
     this.#bubbles = [];
   }

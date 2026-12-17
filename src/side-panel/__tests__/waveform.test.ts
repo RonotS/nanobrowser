@@ -70,4 +70,16 @@ describe('smooth streaming', () => {
     expect(revealCut(text, at + 2)).toBe('Done 🎉');
     expect(revealCut(text, 99)).toBe(text);
   });
+
+  it('shows a web address whole as soon as it has arrived', async () => {
+    const { wholeAddress } = await import('../SmoothText');
+    const text = 'The page: https://a.example/p/page-1 and more.\nhttps://b.example';
+    const cut = (n: number) => wholeAddress(text.slice(0, n), text);
+    expect(cut(8)).toBe('The page');
+    expect(cut(14)).toBe('The page: http');
+    expect(cut(20)).toBe('The page: https://a.example/p/page-1');
+    expect(cut(40)).toBe(text.slice(0, 40));
+    expect(cut(text.length - 3)).toBe(text);
+    expect(wholeAddress('[docs](https://a.ex', '[docs](https://a.example/x) now')).toBe('[docs](https://a.example/x)');
+  });
 });

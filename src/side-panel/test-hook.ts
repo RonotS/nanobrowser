@@ -140,6 +140,33 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           })),
         });
       }
+      case 'links':
+        return sendResponse({
+          ok: true,
+          links: [...document.querySelectorAll<HTMLAnchorElement>('[data-role="transcript"] a[href]')].map(a => ({
+            href: a.href,
+            text: a.innerText,
+          })),
+        });
+      case 'click-link': {
+        const link = [...document.querySelectorAll<HTMLAnchorElement>('[data-role="transcript"] a[href]')].find(
+          a => a.href === message.href,
+        );
+        link?.click();
+        return sendResponse({ ok: !!link });
+      }
+      case 'scroll': {
+        // Where the transcript is scrolled, after moving it by `by` as a reader's wheel does, when it is given.
+        const view = document.querySelector('[data-role="transcript"]')?.parentElement?.parentElement;
+        if (view && message.by) view.scrollTop += message.by;
+        return sendResponse({
+          ok: !!view,
+          below: view ? Math.round(view.scrollHeight - view.scrollTop - view.clientHeight) : null,
+          height: view?.scrollHeight ?? null,
+          arrow: !!document.querySelector('[data-role="jump"]'),
+          activity: [...document.querySelectorAll<HTMLElement>('[data-role="activity"]')].at(-1)?.innerText ?? '',
+        });
+      }
       case 'read':
         return sendResponse({
           ok: true,

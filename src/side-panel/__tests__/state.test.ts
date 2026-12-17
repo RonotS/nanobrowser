@@ -66,3 +66,20 @@ describe("the run's answer", () => {
     expect(answer.streaming).toEqual({ id: 'a', text: 'Northgate had 12', answer: true });
   });
 });
+
+describe('what is being written', () => {
+  const begun: PanelEventBody[] = [
+    { type: 'message_start', id: 'r' },
+    { type: 'writing', tool: 'create_page' },
+  ];
+
+  it('holds until the reply is written, asked again or ended', () => {
+    expect(fold(begun).writing).toBe('create_page');
+    expect(fold([...begun, { type: 'message_update', id: 'r', text: 'I will' }]).writing).toBe('create_page');
+    const user: DisplayEntry = { kind: 'user', id: 'u', text: 'Hi', at: '2026-12-17T06:00:00.000Z' };
+    expect(fold([...begun, { type: 'message_end', entry: user }]).writing).toBe('create_page');
+    expect(fold([...begun, { type: 'message_end', entry: reply('r', '') }]).writing).toBeNull();
+    expect(fold([...begun, { type: 'writing', tool: null }]).writing).toBeNull();
+    expect(fold([...begun, { type: 'agent_end', runId: 'x' }]).writing).toBeNull();
+  });
+});

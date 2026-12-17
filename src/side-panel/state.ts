@@ -1,4 +1,5 @@
 // The panel's state, built only from the worker's events.
+import { endsWriting } from '@src/ui/protocol';
 import type { Conversation, LivePair, QueuedMessage, RunStatus } from '@src/store/types';
 import type {
   AttachmentRef,
@@ -20,6 +21,8 @@ export interface PanelState {
   entries: DisplayEntry[];
   /** The reply streaming now; `answer` when it is the run's answer (the voice starts saying it early). */
   streaming: { id: string; text: string; answer?: true } | null;
+  /** The tool whose long call is being written now (`writing`). */
+  writing: string | null;
   status: RunStatus;
   reason?: string;
   /** When the latest run began: the live elapsed time of the activity block. */
@@ -47,6 +50,7 @@ export const INITIAL: PanelState = {
   live: null,
   entries: [],
   streaming: null,
+  writing: null,
   status: 'idle',
   queue: [],
   returned: [],
@@ -77,6 +81,11 @@ function updateRow(entries: DisplayEntry[], messageId: string, row: ToolRow): Di
 }
 
 export function reduce(state: PanelState, event: PanelEvent): PanelState {
+  const next = step(state, event);
+  return next.writing && endsWriting(event) ? { ...next, writing: null } : next;
+}
+
+function step(state: PanelState, event: PanelEvent): PanelState {
   switch (event.type) {
     case 'bound':
       return event.conversationId === state.conversationId
@@ -97,6 +106,7 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         helpers: event.helpers ?? [],
         prompts: event.prompts,
         streaming: event.streaming ?? null,
+        writing: event.writing ?? null,
         error: null,
       };
     case 'message_start':
@@ -112,6 +122,8 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         entries: upsert(state.entries, event.entry),
         streaming: state.streaming?.id === event.entry.id ? null : state.streaming,
       };
+    case 'writing':
+      return { ...state, writing: event.tool };
     case 'agent_end':
       return { ...state, streaming: null };
     case 'tool_execution_start':

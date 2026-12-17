@@ -875,7 +875,11 @@ export function App() {
                 streaming={state.streaming}
                 live={
                   state.status === 'running' || state.status === 'awaiting_user'
-                    ? { startedAt: state.startedAt, waiting: state.status === 'awaiting_user' }
+                    ? {
+                        startedAt: state.startedAt,
+                        waiting: state.status === 'awaiting_user',
+                        writing: state.writing,
+                      }
                     : undefined
                 }
                 actions={

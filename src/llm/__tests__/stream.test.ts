@@ -188,6 +188,29 @@ describe('streamTurn', () => {
     expect(result.toolCalls.map(c => c.toolName)).toEqual(['click', 'done']);
   });
 
+  it('says how any call is getting on, and takes it back when the reply is asked again', async () => {
+    const html = 'x'.repeat(400);
+    const save = { name: 'save_file', input: { html }, inputChunks: ['{"html":"', html, '"}'] };
+    const scripted = new ScriptedModel([
+      { toolCalls: [{ ...save, inputChunks: ['{"html":"', html] }], streamError: new TypeError('network error') },
+      { toolCalls: [save] },
+    ]);
+    const seen: string[] = [];
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: { save_file: { description: 'Save', parameters: { type: 'object' } } },
+      onWriting: c => seen.push(`${c.toolName} ${c.chars} ${c.head.length}`),
+      onRestart: () => seen.push('again'),
+      sleep: noSleep,
+    });
+    const once = ['save_file 9 9', 'save_file 409 200'];
+    expect(seen).toEqual([...once, 'again', ...once, 'save_file 411 200']);
+    expect(result.attempts).toBe(2);
+    expect(result.toolCalls).toHaveLength(1);
+  });
+
   it('does not retry once a streamed argument was passed on, as with text', async () => {
     const scripted = new ScriptedModel([
       {

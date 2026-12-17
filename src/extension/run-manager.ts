@@ -981,6 +981,7 @@ export class RunManager {
       queue: this.#queues.get(conversationId) ?? [],
       prompts: this.broker.promptsOf(conversationId),
       streaming: this.journal.streaming(conversationId),
+      writing: this.journal.writing(conversationId),
       ...(live ? { live } : {}),
       helpers: await this.#runningHelpers(conversationId),
     };
