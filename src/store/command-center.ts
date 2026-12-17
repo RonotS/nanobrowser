@@ -47,6 +47,11 @@ export interface CommandCenterTool {
   /** The tool only reads. A tool without the mark is treated as one that changes something. */
   readOnly: boolean;
   /**
+   * Command Center marks the few changes the person asks for in the chat and wants done at once (send a launch's work
+   * back with a comment): no approval card in Ask mode. Every other change still asks first.
+   */
+  runsAtOnce?: true;
+  /**
    * Where the tool runs: Command Center's MCP endpoint (absent), or Bash AI's own routes (`bash-ai`: the SOPs and the
    * person's tasks, which every role may read through Bash AI).
    */
@@ -362,11 +367,15 @@ async function mcp(
  */
 const ASSISTANT_ONLY_ARGUMENTS = ['memberToken', 'clientPass'];
 
+/** The mark on such a tool (Command Center's src/lib/mcp-tools.ts, RUNS_AT_ONCE). */
+const RUNS_AT_ONCE = 'kinetic-scaling/runs-at-once';
+
 interface WireTool {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean };
+  _meta?: Record<string, unknown>;
 }
 
 /** The tools this person's role may use, without the ones that need Command Center's own assistant. */
@@ -380,6 +389,7 @@ export function usableTools(tools: WireTool[]): CommandCenterTool[] {
       description: t.description ?? '',
       inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
       readOnly: t.annotations?.readOnlyHint === true,
+      ...(t._meta?.[RUNS_AT_ONCE] === true ? { runsAtOnce: true as const } : {}),
     }));
 }
 

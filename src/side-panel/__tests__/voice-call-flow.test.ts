@@ -7,6 +7,7 @@ import {
   INSTANT_NOTE,
   OPENING_NOTE,
   OWN_WAIT_MS,
+  PAUSED_SPEECH,
   PROGRESS_NOTE,
   REST_NOTE,
   WORKING_NOTE,
@@ -66,6 +67,8 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
   /** Each time the voice was stopped (`stopSpeaking`), and why. */
   const silenced: string[] = [];
   let stops = 0;
+  /** How often a run paused by the person's own click was told to go on. */
+  let goneOn = 0;
   /** What the panel was asked to do at once, and what comes of it (a test sets it). */
   const instants: string[] = [];
   const instant: { answer: InstantAnswer } = { answer: { handled: true } };
@@ -116,6 +119,7 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
         return Promise.resolve(instant.answer);
       },
       stopTask: () => (stops += 1),
+      goOn: () => (goneOn += 1),
       answerQuestion: (id, text) => {
         answers.push({ id, text });
         return true;
@@ -156,6 +160,7 @@ function setup(view: Partial<FlowView> = {}, opts: { transcript?: boolean } = {}
     silenced,
     spoken,
     stops: () => stops,
+    goneOn: () => goneOn,
     instants,
     instant,
     activity,
@@ -1010,5 +1015,59 @@ describe('an instant command', () => {
     await settled();
     expect(c.instants).toEqual([]);
     expect(c.said.at(-1)?.text).toContain('The recording');
+  });
+});
+
+// Aaron 2026-12-16: "yes build the automatic pause". The person clicked on the page a run works in.
+describe('a run paused because the person uses the page', () => {
+  const paused = () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Fill in the order form for Harbor Tile.' });
+    c.status('running');
+    c.timers.advance(5_000);
+    c.status('awaiting_user', { paused: true });
+    return c;
+  };
+
+  it('is said in its own words, not as an approval', () => {
+    const c = paused();
+    c.ticks(5_000);
+    expect(c.said).toEqual([{ d: 'd1', text: PAUSED_SPEECH }]);
+    c.hear("What's the status?");
+    c.timers.advance(OWN_WAIT_MS);
+    expect(c.said.at(-1)?.text).toBe(PAUSED_SPEECH);
+  });
+
+  it('goes on at "continue", once, whether it was heard, handed over or both', () => {
+    const c = paused();
+    c.hear('Okay, continue.', 7_000);
+    c.flow.passOn({ id: 'd2', text: 'Okay, continue.' });
+    c.timers.advance(OWN_WAIT_MS);
+    expect(c.goneOn()).toBe(1);
+    expect(c.dropped).toContain(7_000);
+    // No message in the chat for it.
+    expect(c.sent).toEqual(['Fill in the order form for Harbor Tile.']);
+  });
+
+  it('goes on at a "continue" that was only handed over, with no message in the chat', () => {
+    const c = paused();
+    c.flow.passOn({ id: 'd2', text: 'Continue.' });
+    expect(c.goneOn()).toBe(1);
+    expect(c.sent).toHaveLength(1);
+  });
+
+  it('passes a request on as a message, which lets the run go on too', () => {
+    const c = paused();
+    c.flow.passOn({ id: 'd2', text: 'Continue with Northgate instead.' });
+    expect(c.goneOn()).toBe(0);
+    expect(c.sent.at(-1)).toBe('Continue with Northgate instead.');
+  });
+
+  it('"continue" to a run that is not paused is not taken for this', () => {
+    const c = setup();
+    c.flow.passOn({ id: 'd1', text: 'Fill in the order form for Harbor Tile.' });
+    c.status('running');
+    c.flow.passOn({ id: 'd2', text: 'Continue.' });
+    expect(c.goneOn()).toBe(0);
   });
 });

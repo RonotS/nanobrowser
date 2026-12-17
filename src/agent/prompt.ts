@@ -1,6 +1,8 @@
 // The system prompt. Short and stable, so the prompt prefix stays cached:
 // the page header is the only part of a request that changes every turn.
 import { CUSTOM_INSTRUCTIONS_MAX } from '@src/store/types';
+import { ANSWER_PART } from './answer';
+
 export interface PromptOptions {
   /** Answer in this language; 'auto' follows the user's message. */
   responseLanguage?: string;
@@ -60,6 +62,9 @@ const ROLE = `You are Bash AI, Kinetic Scaling's agent. You work in the user's o
 - Finish with done: outcome "success" only when you have seen the result of every action you took; otherwise "partial" or "failed". The summary is your answer to the user. A question that needed no action can be answered in plain text.
 - A reply without a tool call ends the run: never reply only to say what you will do next; make the call.`;
 
+const PARTS = `
+- Give a long answer in parts with answer_part: when it is made of several pieces (a message for each of several clients, a set of texts or emails, a report in sections), or runs past about 500 words. Decide what the pieces are, then think about, write and show one piece at a time, each in a reply of its own; the user reads it while you write the next. Do not work out the whole answer before the first piece. Then call done with one or two sentences and do not repeat the pieces. A short answer goes straight into done.`;
+
 const PERMISSIONS = `## What the user decides
 
 - Some actions ask the user first (submitting, sending, deleting, uploading), depending on the user's settings. A declined action or a blocked site is the user's answer, not an error to work around: carry on without it, or ask the user.
@@ -114,7 +119,8 @@ function toolGuide(tools: string[]): string {
 
 /** The agent's prompt. */
 export function agentSystemPrompt(options: PromptOptions = {}): string {
-  const sections = [ROLE, CONTRACT, PERMISSIONS, toolGuide(options.tools ?? [])];
+  const role = options.tools?.includes(ANSWER_PART) ? ROLE + PARTS : ROLE;
+  const sections = [role, CONTRACT, PERMISSIONS, toolGuide(options.tools ?? [])];
   if (options.commandCenter) sections.push(options.commandCenter);
   const custom = options.customInstructions?.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX).trim();
   if (custom) {

@@ -3,7 +3,15 @@
 // API said (`fromApi`), the catalogue's row (src/llm/catalogue.ts), then the endpoint's defaults. The output limit has
 // no row: it is the fixed limit unless a source above states less. A local server's loaded window is then the window;
 // a number it would load only lowers it.
-import { defaults, findRow, isCloudEndpoint, MIN_OUTPUT_LIMIT, OUTPUT_LIMIT, sendRule } from './catalogue';
+import {
+  defaults,
+  findRow,
+  isCloudEndpoint,
+  MIN_OUTPUT_LIMIT,
+  OPENROUTER_OUTPUT_LIMIT,
+  OUTPUT_LIMIT,
+  sendRule,
+} from './catalogue';
 import type { ReasoningEffort, ReasoningSupport, WireEffort } from './catalogue';
 import type { ProviderKind } from './providers';
 
@@ -109,6 +117,8 @@ export function resolveProfile(input: ProfileInput): ModelProfile {
         : Math.min(profile.contextWindow, input.detectedContext);
   }
   profile.maxOutput = Math.min(profile.maxOutput, profile.contextWindow);
+  if (input.kind === 'openrouter' && !overrides?.maxOutput)
+    profile.maxOutput = Math.min(profile.maxOutput, OPENROUTER_OUTPUT_LIMIT);
   const factor = defaults.countFactor[input.kind];
   if (factor) profile.countFactor = factor;
   return profile;

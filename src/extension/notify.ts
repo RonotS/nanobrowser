@@ -15,6 +15,7 @@ const NEEDS: Record<string, (site: string) => string> = {
   'save-file': () => 'Bash AI asks before it saves a file.',
   'cc-action': () => 'Bash AI asks before it changes something in Command Center.',
   confirm: () => 'Bash AI has a question for you.',
+  paused: site => `Bash AI paused while you use ${site}.`,
 };
 
 async function siteOfTab(tabId: number | undefined): Promise<string> {

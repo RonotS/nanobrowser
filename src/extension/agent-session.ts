@@ -3,8 +3,10 @@
 // blocked sites and tab placement passed in.
 import type { Controller, Session, SessionConfig, TabsData } from '@src/browser-control';
 import type { LayerPort } from '@src/agent/ports';
+import { PAGE_ACTIONS } from '@src/agent/tools';
 import type { PageBorder } from './border';
 import type { PageCursor } from './cursor';
+import type { RunPause } from './run-pause';
 
 /** The extension's labels, defused wherever page text holds them. */
 export const AGENT_LABELS = ['[Nanobrowser note', 'browser-state', 'agent-notes', 'custom-instructions'];
@@ -35,6 +37,16 @@ export function screenshotTab(session: Session, args: Record<string, unknown>): 
   return session.activeTabId;
 }
 
+/** The tab a page action acts in, found the same way: its target's ref, then `tabId`, then the active tab. */
+export function actedTab(session: Session, args: Record<string, unknown>): number | null {
+  const targets = [args.target, (args.fields as Array<{ target?: unknown }> | undefined)?.[0]?.target];
+  for (const target of targets) {
+    const ref = (target as { ref?: unknown } | undefined)?.ref;
+    if (typeof ref === 'string') return session.controller.registry.get(ref)?.tabId ?? null;
+  }
+  return typeof args.tabId === 'number' ? args.tabId : session.activeTabId;
+}
+
 /** A page dialog blocks the page: a script put into it would wait until the dialog is closed. */
 function dialogOpen(session: Session, tabId: number): boolean {
   return session.hasTab(tabId) && session.controller.tabState(tabId).pending.some(m => m.kind === 'dialog');
@@ -42,16 +54,26 @@ function dialogOpen(session: Session, tabId: number): boolean {
 
 /**
  * The loop's view of a session (src/agent/ports.ts). A screenshot fades the page border out first, and hides Bash AI's
- * cursor, so the model sees the page as it is.
+ * cursor, so the model sees the page as it is. A page action tells the run's pause where it acts before it begins, so
+ * the person is heard on that page from then on.
  */
 export function layerPort(
   session: Session,
   border?: Pick<PageBorder, 'around'>,
   cursor?: Pick<PageCursor, 'around'>,
+  pause?: Pick<RunPause, 'acts'>,
 ): LayerPort {
   return {
-    call: (tool, args, signal) => {
+    call: async (tool, args, signal) => {
       const run = () => session.call(tool, args, { signal });
+      if (pause && PAGE_ACTIONS.has(tool)) {
+        const tabId = actedTab(session, args);
+        // A page with a dialog open holds a script until it closes, so it is not waited for.
+        if (tabId !== null && session.hasTab(tabId)) {
+          const heard = pause.acts(tabId, tool);
+          if (!dialogOpen(session, tabId)) await heard;
+        }
+      }
       if (tool !== 'screenshot' || (!border && !cursor)) return run();
       const tabId = screenshotTab(session, args);
       if (tabId === null || dialogOpen(session, tabId)) return run();

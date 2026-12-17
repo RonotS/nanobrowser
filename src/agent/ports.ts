@@ -21,6 +21,28 @@ export interface HandoverRequest {
   partial: unknown;
 }
 
+/** The person clicked or typed on the page a run works in. */
+export interface PersonUse {
+  how: 'click' | 'type';
+  tabId: number;
+}
+
+/**
+ * The run's pause when the person uses the page it works in (src/extension/run-pause.ts). The pause begins on its own;
+ * the loop asks before each call, and after a pause it learns what the person did.
+ */
+export interface PausePort {
+  /** Aborts when the pause begins, so a page action under way stops there. A new signal after each pause. */
+  readonly signal: AbortSignal;
+  /**
+   * Before a call: waits while the run is paused, then returns what the person did, once per pause; null when nothing
+   * happened. `pageAction`: the call acts on a page, which also waits when the pause was only kept in mind.
+   */
+  enter(pageAction: boolean): Promise<PersonUse | null>;
+  /** What the person did in a pause that is over and that no call has learned of yet, once. Never waits. */
+  take(): PersonUse | null;
+}
+
 /** The person, through the extension's cards. */
 export interface HostPort {
   /** Opens the hand-over card and waits until the user gives back or cancels. No time limit. */

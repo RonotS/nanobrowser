@@ -5,6 +5,8 @@ import type { LanguageModel } from 'ai';
 import type { ChatModel } from './providers';
 
 export interface ScriptedReply {
+  /** Thinking sent before the text: with a signature, as Claude seals it; without one, as a reply cut inside it. */
+  thinking?: Array<{ text: string; signature?: string }>;
   text?: string;
   /**
    * `inputChunks`: the call's arguments are streamed first, in these pieces of JSON (as a provider streams them), before
@@ -79,6 +81,15 @@ export class ScriptedModel {
       const stream = new ReadableStream({
         async start(controller) {
           controller.enqueue({ type: 'stream-start', warnings: [] });
+          (reply.thinking ?? []).forEach((thought, i) => {
+            const id = `r${i}`;
+            controller.enqueue({ type: 'reasoning-start', id });
+            controller.enqueue({ type: 'reasoning-delta', id, delta: thought.text });
+            if (!thought.signature) return;
+            const providerMetadata = { anthropic: { signature: thought.signature } };
+            controller.enqueue({ type: 'reasoning-delta', id, delta: '', providerMetadata });
+            controller.enqueue({ type: 'reasoning-end', id });
+          });
           if (reply.text) {
             controller.enqueue({ type: 'text-start', id: 't' });
             controller.enqueue({ type: 'text-delta', id: 't', delta: reply.text });

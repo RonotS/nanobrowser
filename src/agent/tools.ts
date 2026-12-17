@@ -2,6 +2,7 @@
 // offered to vision models only, and page script, devtools and uploads from a path are not in the list at all.
 import { argsJsonSchema, isReadOnly, TOOL_SPECS } from '@src/browser-control';
 import type { ToolDefinition } from '@src/llm';
+import { ANSWER_PART } from './answer';
 import { AD_VIDEO_GUIDE, RENDER_AD_VIDEO, REVISE_AD_VIDEO } from './ad-video';
 import { READ_ATTACHMENT_TOOL } from './attachments';
 import { CC_ACTION, CC_READ, GO_TO } from './command-center';
@@ -93,9 +94,27 @@ export const DONE_TOOL: AgentTool = {
     type: 'object',
     properties: {
       outcome: { type: 'string', enum: ['success', 'partial', 'failed'] },
-      summary: { type: 'string', description: 'The answer for the user, in Markdown' },
+      summary: {
+        type: 'string',
+        description: `The answer for the user, in Markdown. After ${ANSWER_PART}: one or two sentences, without repeating the parts`,
+      },
     },
     required: ['outcome', 'summary'],
+    additionalProperties: false,
+  },
+};
+
+/** One piece of a long answer, shown at once; the next one is a reply of its own (src/agent/answer.ts). */
+export const ANSWER_PART_TOOL: AgentTool = {
+  name: ANSWER_PART,
+  source: 'agent',
+  group: 'working',
+  description:
+    'Show the user one finished piece of a long answer now, while you go on with the next. For an answer made of several pieces (a message for each of several clients, a set of texts or emails, a script, a report in sections) or longer than about 500 words. One piece in a reply, in order. After the last one, call done.',
+  parameters: {
+    type: 'object',
+    properties: { text: { type: 'string', description: 'The whole piece, in Markdown, with its own heading' } },
+    required: ['text'],
     additionalProperties: false,
   },
 };
@@ -115,7 +134,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
         ),
       }) satisfies AgentTool,
   );
-  return [...layer, DONE_TOOL, READ_ATTACHMENT_TOOL, SAVE_FILE_TOOL, ...agentTools];
+  return [...layer, DONE_TOOL, ANSWER_PART_TOOL, READ_ATTACHMENT_TOOL, SAVE_FILE_TOOL, ...agentTools];
 }
 
 /**
@@ -127,9 +146,14 @@ export function toolsForRun(options: {
   disabled?: readonly string[];
   vision: boolean;
   agentTools?: AgentTool[];
+  /** A helper's answer goes to the main agent as one text, so it has no parts. */
+  helper?: boolean;
 }): AgentTool[] {
   return allTools(options.agentTools).filter(
-    t => (t.required || !options.disabled?.includes(t.name)) && (t.name !== 'screenshot' || options.vision),
+    t =>
+      (t.required || !options.disabled?.includes(t.name)) &&
+      (t.name !== 'screenshot' || options.vision) &&
+      (t.name !== ANSWER_PART || !options.helper),
   );
 }
 
@@ -137,7 +161,7 @@ export function toolsForRun(options: {
 export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === 'done' || tool === 'ask_user') return 'control';
   if (tool === 'wait') return 'wait';
-  if (tool === 'save_file') return 'state';
+  if (tool === 'save_file' || tool === ANSWER_PART) return 'state';
   if (tool === 'read_attachment') return 'read';
   // Command Center: a read tool only reads; an action changes Command Center, not a page, like saving a file.
   if (tool === CC_READ) return 'read';

@@ -6,8 +6,9 @@ import type { ScriptedReply } from '@src/llm';
 import { activeBranch, appendEntry, createConversation } from '@src/store/conversations';
 import { closeDb } from '@src/store/db';
 import type { EntryOf } from '@src/store/types';
-import { AgentLoop } from '../loop';
+import { AgentLoop, personNote } from '../loop';
 import type { LoopOptions } from '../loop';
+import type { PausePort, PersonUse } from '../ports';
 import { toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, failed, ok, receipt } from '../testing/fake-layer';
 
@@ -649,5 +650,158 @@ describe('the answer as it is written', () => {
     expect(
       events.some(e => e.type === 'message_end' && e.entry.kind === 'assistant' && e.entry.text.includes('Never')),
     ).toBe(false);
+  });
+});
+
+describe('the pause when the person uses the page', () => {
+  const USE: PersonUse = { how: 'click', tabId: 1 };
+  /** A pause the test begins (`begin`) and ends (`goOn`); while it lasts, every call that asks waits. */
+  class FakePause implements PausePort {
+    #stop = new AbortController();
+    #over: Promise<void> | null = null;
+    #use: PersonUse | null = null;
+    #goOn: () => void = () => undefined;
+    readonly asked: boolean[] = [];
+    get signal(): AbortSignal {
+      return this.#stop.signal;
+    }
+    begin(use = USE): void {
+      this.#over = new Promise(resolve => (this.#goOn = resolve));
+      this.#use = use;
+      this.#stop.abort();
+    }
+    goOn(): void {
+      this.#over = null;
+      this.#stop = new AbortController();
+      this.#goOn();
+    }
+    async enter(pageAction: boolean): Promise<PersonUse | null> {
+      this.asked.push(pageAction);
+      await this.#over;
+      return this.take();
+    }
+    take(): PersonUse | null {
+      if (this.#over) return null;
+      const use = this.#use;
+      this.#use = null;
+      return use;
+    }
+  }
+  const notes = async (conversationId: string) =>
+    (await activeBranch(conversationId)).flatMap(e =>
+      e.type === 'message' && e.message.role === 'user'
+        ? e.message.parts.flatMap(p => (p.type === 'text' && p.text.includes('paused you') ? [p.text] : []))
+        : [],
+    );
+
+  it('does not run a page action chosen before it, shows the page as it is now, and skips the rest', async () => {
+    const pause = new FakePause();
+    const layer = new FakeLayer({
+      read: () => {
+        pause.begin();
+        setTimeout(() => pause.goOn(), 5);
+        return ok('the order form');
+      },
+      snapshot: () => ok('heading «Order» · textbox «Name» value «Dana»'),
+    });
+    const { c, loop } = await setup(
+      [
+        {
+          toolCalls: [
+            call('read', {}, 'a'),
+            call('click', { target: { ref: 'a1' } }, 'b'),
+            call('click', { target: { ref: 'a2' } }, 'c'),
+          ],
+        },
+        done(),
+      ],
+      layer,
+      { pause },
+    );
+    expect((await loop.run()).status).toBe('done');
+    expect(layer.started).toEqual(['read', 'snapshot']);
+    const r = await results(c.id);
+    expect(r.b).toContain(`not run: ${personNote(USE)}`);
+    expect(r.b).toContain('value «Dana»');
+    expect(r.c).toMatch(/^skipped/);
+    // Its result said it: no note says it again.
+    expect(await notes(c.id)).toEqual([]);
+  });
+
+  it('breaks into a page action under way, and its result says so with the page after the pause', async () => {
+    const pause = new FakePause();
+    const controller = new AbortController();
+    const layer = new FakeLayer({ snapshot: () => ok('the page after the pause') });
+    const original = layer.call.bind(layer);
+    layer.call = async (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+      if (tool !== 'type') return original(tool, args);
+      layer.started.push(tool);
+      setTimeout(() => pause.begin({ how: 'type', tabId: 1 }), 1);
+      await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve()));
+      setTimeout(() => pause.goOn(), 5);
+      return failed('CANCELLED', 'The call was cancelled: 3 of 9 characters were sent; the rest was not.');
+    };
+    const { c, loop } = await setup(
+      [{ toolCalls: [call('type', { target: { ref: 'a1' }, text: 'Northgate' }, 'a')] }, done()],
+      layer,
+      { pause, signal: controller.signal },
+    );
+    expect((await loop.run()).status).toBe('done');
+    expect(layer.started).toEqual(['type', 'snapshot']);
+    const { a } = await results(c.id);
+    expect(a).toContain('3 of 9 characters were sent');
+    expect(a).toContain('interrupted: the user typed on the page in tab 1');
+    expect(a).toContain('the page after the pause');
+    expect(await notes(c.id)).toEqual([]);
+  });
+
+  it('says it in a note at the next turn when no page action was waiting', async () => {
+    const pause = new FakePause();
+    const layer = new FakeLayer({
+      read: () => {
+        pause.begin();
+        pause.goOn();
+        return ok('the order form');
+      },
+    });
+    const { c, loop } = await setup([{ toolCalls: [call('read', {}, 'a')] }, done()], layer, { pause });
+    await loop.run();
+    const told = await notes(c.id);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('Take a snapshot before acting on it.');
+  });
+
+  it('asks before reads and page actions alike, and lets done end the run', async () => {
+    const pause = new FakePause();
+    const { loop } = await setup(
+      [{ toolCalls: [call('read', {}, 'a'), call('click', { target: { ref: 'a1' } }, 'b')] }, done()],
+      new FakeLayer(),
+      { pause },
+    );
+    expect((await loop.run()).status).toBe('done');
+    expect(pause.asked).toEqual([false, true]);
+  });
+
+  it('Stop while it is paused ends the run, and runs nothing more', async () => {
+    const pause = new FakePause();
+    const controller = new AbortController();
+    const layer = new FakeLayer({
+      read: () => {
+        pause.begin();
+        // Stop withdraws the card, which ends the wait.
+        setTimeout(() => {
+          controller.abort();
+          pause.goOn();
+        }, 5);
+        return ok('the order form');
+      },
+    });
+    const { loop } = await setup(
+      [{ toolCalls: [call('read', {}, 'a'), call('click', { target: { ref: 'a1' } }, 'b')] }, done()],
+      layer,
+      { pause, signal: controller.signal },
+    );
+    expect((await loop.run()).status).toBe('stopped');
+    expect(layer.started).toEqual(['read']);
   });
 });

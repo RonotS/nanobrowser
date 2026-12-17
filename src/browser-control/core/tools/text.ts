@@ -846,6 +846,14 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
       withKeyGuard(ctx, arm, judgeRelease, async keys => {
         ctx.tab().actionSeq++;
         for (let i = 0; i < chars.length; i++) {
+          // Cancelled part way (Stop, or the person used the page): the rest is not typed.
+          if (ctx.signal?.aborted) {
+            throw new LayerError(
+              'CANCELLED',
+              `The call was cancelled: ${i} of ${chars.length} characters were sent; the rest was not.`,
+              { delivered: !!target || i > 0 },
+            );
+          }
           const key = dispatchedKey(chars[i]);
           if (again && (key === 'Enter' || key === 'Space')) {
             await recheck(

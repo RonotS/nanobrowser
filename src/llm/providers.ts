@@ -28,6 +28,11 @@ export interface ChatModel {
   spec: ModelSpec;
   model: LanguageModel;
   providerOptions?: ProviderOptions;
+  /**
+   * Sent in place of `providerOptions` while the model thinks, for a Claude model that ties its thinking to the exact
+   * conversation it was written in: a block that no longer fits is left out by the API instead of failing the request.
+   */
+  thinkingOptions?: ProviderOptions;
   /** The cost of the latest response, when the provider reports one the SDK does not pass on (OpenRouter). */
   takeCost?: () => Promise<number | undefined>;
 }
@@ -153,6 +158,27 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
   return url;
 }
 
+/**
+ * The Claude models that check the thinking sent back against the conversation before it: Opus, Sonnet and Haiku from
+ * 5.5, Fable and Mythos from 5.1 (platform.claude.com, "Troubleshoot thinking", read 2026-12-16).
+ */
+export function bindsThinking(modelName: string): boolean {
+  const [, name, major, minor = '0'] =
+    /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(modelName) ?? [];
+  if (!name) return false;
+  const version = Number(major) * 100 + Number(minor);
+  return version >= (name === 'fable' || name === 'mythos' ? 501 : 505);
+}
+
+/** The provider options of one request: the thinking ones, unless it asks for none or the server refused them. */
+export function providerOptionsFor(
+  chat: ChatModel,
+  reasoning: string | undefined,
+  refused: boolean,
+): ProviderOptions | undefined {
+  return chat.thinkingOptions && !refused && reasoning !== 'none' ? chat.thinkingOptions : chat.providerOptions;
+}
+
 export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const { kind, modelName, apiKey } = spec;
   // Every request leaves without half a character in it (src/llm/well-formed.ts).
@@ -167,10 +193,18 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
         fetch,
       });
       // The prompt cache, switched on for the whole request: the API places the breakpoint itself.
+      const cacheControl = { type: 'ephemeral' };
+      // A summary of the thinking streams as it goes, so a long thought is not mistaken for a dead connection.
+      const thinking = {
+        type: 'adaptive',
+        display: 'summarized',
+        blockBinding: { prefixMismatchBehavior: 'drop_block' },
+      };
       return {
         spec,
         model: anthropic(modelName),
-        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+        providerOptions: { anthropic: { cacheControl } },
+        ...(bindsThinking(modelName) ? { thinkingOptions: { anthropic: { cacheControl, thinking } } } : {}),
       };
     }
     case 'gemini': {

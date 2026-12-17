@@ -209,7 +209,7 @@ describe('the reply', () => {
     expect(result.usage).toMatchObject({ output: 30, reasoning: 25 });
   });
 
-  it('leaves reasoning parts out, and a tool call keeps its provider metadata', async () => {
+  it('hands on sealed thinking beside the answer, and a tool call keeps its provider metadata', async () => {
     const parts = [
       { type: 'stream-start', warnings: [] },
       { type: 'reasoning-start', id: 'r' },
@@ -258,7 +258,11 @@ describe('the reply', () => {
       tools: { done: { description: 'd', parameters: { type: 'object', properties: {} } } },
     });
     expect(result.text).toBe('Answer');
-    expect(JSON.stringify(result)).not.toContain('thinking hard');
+    expect(result.order).toEqual([
+      { type: 'thinking', text: 'thinking hard', providerOptions: { anthropic: { signature: 'sig' } } },
+      { type: 'text', text: 'Answer' },
+      { type: 'tool-call', toolCallId: 'c1' },
+    ]);
     expect(result.toolCalls[0].providerOptions).toEqual({ google: { thoughtSignature: 'ts' } });
   });
 });

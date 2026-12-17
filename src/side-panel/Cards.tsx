@@ -245,6 +245,19 @@ function ConfirmCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
   );
 }
 
+/** The run paused because the person used the page it works in (src/extension/run-pause.ts). */
+function PausedCard({ answer }: { answer: (a: unknown) => void }) {
+  return (
+    <Frame title={t('card.paused.title')} tone="agent">
+      <Buttons>
+        <button type="button" className={primary} onClick={() => answer('continue')}>
+          {t('run.continue')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
 /**
  * A Command Center action in Ask mode: the tool's name, what it does (Command Center's own description) and the
  * arguments Bash AI chose, for the user to approve or decline.
@@ -338,6 +351,8 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <ConfirmCard key={p.id} prompt={p} answer={reply} />;
           case 'save-file':
             return <SaveFileCard key={p.id} prompt={p} answer={reply} />;
+          case 'paused':
+            return <PausedCard key={p.id} answer={reply} />;
           case 'cc-action':
             return <CommandCenterActionCard key={p.id} prompt={p} answer={reply} />;
           default:

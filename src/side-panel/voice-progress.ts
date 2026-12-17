@@ -136,6 +136,22 @@ export function isPlainYes(text: string): boolean {
   return isYes(text) && words(text).every(w => EMPTY_WORDS.has(w) || YES_WORDS.has(w));
 }
 
+/**
+ * "Continue", "okay, go ahead", "I'm done, you can go on": a run that paused because the person used the page goes on.
+ * With anything more in it ("continue with Northgate") it is a message for the main agent, which goes on with that.
+ */
+export function isGoOn(text: string): boolean {
+  const s = words(text).join(' ');
+  if (isStopRequest(text) || /\b(no|not|don't|dont|wait|yet)\b/.test(s)) return false;
+  return (
+    /\b(continue|resume|go on|go ahead|carry on|keep going|proceed|(i'm|im|i am|all) done)\b/.test(s) &&
+    onlyEmpty(
+      text,
+      "continue resume go on ahead carry keep going proceed i'm im i am all done you can now yes yeah okay",
+    )
+  );
+}
+
 /** A short no to the same question. */
 export function isNo(text: string): boolean {
   const all = words(text);

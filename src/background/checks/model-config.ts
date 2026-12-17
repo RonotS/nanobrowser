@@ -285,13 +285,13 @@ defineCheck({
       }
     }
 
-    // 4. A reply that is all reasoning.
+    // 4. Replies that are all reasoning: asked again twice, and then the run says so.
     {
       const p = await openPanel('optional');
       try {
-        await scriptReplies([{ text: '', finish: 'length', reasoningTokens: 400 }]);
+        await scriptReplies([1, 2, 3].map(() => ({ text: '', finish: 'length', reasoningTokens: 400 })));
         await panel(p.id, 'type-send', { text: 'Think hard' });
-        await waitForText(p.id, "The model's reply was cut before it said anything");
+        await waitForText(p.id, 'The model was cut off while still thinking');
         report.allReasoningStatus = await p.status();
       } finally {
         await p.close();

@@ -60,8 +60,15 @@ export interface CatalogueDefaults {
   countFactor: Partial<Record<ProviderKind, number>>;
 }
 
-/** The output limit every request carries at most, for every model: no row states one (`requestOutputLimit`). */
-export const OUTPUT_LIMIT = 16_384;
+/**
+ * The output limit every request carries at most, for every model: no row states one (`requestOutputLimit`). The most
+ * the newest models write in one reply, their thinking included; only what is written is paid for. At 16,384 the model
+ * once spent all of it thinking and said nothing (Dec 16 2026).
+ */
+export const OUTPUT_LIMIT = 128_000;
+
+/** OpenRouter holds the price of the whole limit back from the account's credit, so a request there asks for less. */
+export const OPENROUTER_OUTPUT_LIMIT = 16_384;
 
 /** The largest context window taken from a refusal or typed by the user. */
 export const MAX_CONTEXT_WINDOW = 2_000_000;

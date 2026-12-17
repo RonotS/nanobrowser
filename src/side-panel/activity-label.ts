@@ -41,6 +41,7 @@ const LABELS: Record<string, MessageKey> = {
   handle_dialog: 'act.dialog',
   ask_user: 'act.ask',
   done: 'act.done',
+  answer_part: 'act.answerPart',
   upload: 'act.upload',
   read_attachment: 'act.readAttachment',
   save_file: 'act.saveFile',

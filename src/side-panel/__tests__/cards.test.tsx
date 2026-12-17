@@ -66,6 +66,13 @@ describe('cards', () => {
     expect(html).toContain('on bank.example');
   });
 
+  it('a run paused by the person’s own click has its title and Continue, and nothing else', () => {
+    const html = render(card('paused', { how: 'click' }));
+    expect(html).toMatch(/<h2[^>]*>Paused while you use the page<\/h2>/);
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toMatch(/>Continue</);
+  });
+
   it('removes control, zero-width and bidirectional characters from page text', () => {
     expect(plain('Pay‮ moc.live​\nnow')).toBe('Pay moc.live now');
   });
