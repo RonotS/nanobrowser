@@ -4,8 +4,12 @@
 // The page cannot tell them apart: what the layer sends through the debugger arrives as trusted input, like a hand on
 // the mouse. So the worker notes when it sends each press and each key (markOwnInput), from just before it goes out to
 // just after Chrome answered, and an event of that kind made in that time is Bash AI's. Any other is the person's. A
-// pause for Bash AI's own click would be worse than a click of the person's missed in that moment (their next one
-// counts), so the time is wide.
+// pause for Bash AI's own click would be worse than a click of the person's missed, so the time is wide.
+//
+// One press makes one click event in the page. So a press accounts for one click and no more: a second click in that
+// time is the person's, and the run pauses at once. (Until 0.4.12 it was missed, and the person had to click again.)
+// Which of the two the page told first does not matter: there are two, and only one was sent. Keys are not counted: the
+// page reports a burst of them as one, and the person's next key says as much.
 //
 // Only what uses the page counts: a press of the main button, and keys that type or act. Moving the mouse, scrolling
 // (the wheel, a scrollbar, the arrow and page keys with nothing focused), copying and a right click do not. The page
@@ -27,9 +31,17 @@ const KEEP_MS = 60_000;
 /** How long a page action waits for the listener to be in the page; past it, the action goes ahead. */
 export const WATCH_WAIT_MS = 300;
 
+/** One press or key that was sent. `told`: the page has reported the click this press made. */
+interface Sent {
+  how: PersonHow;
+  from: number;
+  to: number;
+  told: boolean;
+}
+
 /** When Bash AI's own presses and keys went to each tab. */
 export class OwnInput {
-  #sent = new Map<number, Array<{ how: PersonHow; from: number; to: number }>>();
+  #sent = new Map<number, Sent[]>();
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
@@ -38,7 +50,7 @@ export class OwnInput {
     const from = this.now();
     const sent = this.#sent.get(tabId) ?? [];
     while (sent.length && sent[0].to < from - KEEP_MS) sent.shift();
-    const entry = { how, from, to: Infinity };
+    const entry: Sent = { how, from, to: Infinity, told: false };
     sent.push(entry);
     this.#sent.set(tabId, sent);
     return () => {
@@ -46,9 +58,18 @@ export class OwnInput {
     };
   }
 
-  /** Whether an event made at `at` in this tab was Bash AI's. */
-  mine(tabId: number, how: PersonHow, at: number): boolean {
-    return (this.#sent.get(tabId) ?? []).some(s => s.how === how && at >= s.from - EARLY_MS && at <= s.to + LATE_MS);
+  /** Whether an event made at `at` in this tab was Bash AI's. Asked once for each event: a click uses up its press. */
+  claim(tabId: number, how: PersonHow, at: number): boolean {
+    const near = (this.#sent.get(tabId) ?? []).filter(
+      s => s.how === how && !s.told && at >= s.from - EARLY_MS && at <= s.to + LATE_MS,
+    );
+    if (!near.length) return false;
+    if (how === 'click') {
+      // Two presses close together (a double click) can both fit: the click is the one's it was made nearest to.
+      const off = (s: Sent) => Math.max(s.from - at, at - s.to, 0);
+      near.reduce((best, s) => (off(s) < off(best) ? s : best)).told = true;
+    }
+    return true;
   }
 
   forget(tabId: number): void {
@@ -58,8 +79,9 @@ export class OwnInput {
 
 /** What an input command makes in the page, of what the listener reports; null for a move, a wheel or a release. */
 function madeBy(method: string, params?: object): PersonHow | null {
-  const type = (params as { type?: string } | undefined)?.type;
-  if (method === 'Input.dispatchMouseEvent') return type === 'mousePressed' ? 'click' : null;
+  const { type, button } = (params ?? {}) as { type?: string; button?: string };
+  // The listener reports the main button only: a press of another one must not stand for a click of the person's.
+  if (method === 'Input.dispatchMouseEvent') return type === 'mousePressed' && button === 'left' ? 'click' : null;
   if (method === 'Input.dispatchKeyEvent') return type === 'keyDown' || type === 'rawKeyDown' ? 'type' : null;
   return null;
 }
@@ -139,7 +161,7 @@ export class PersonWatch {
       void this.ports.inject(tabId, false).catch(() => undefined);
       return;
     }
-    if (!this.own.mine(tabId, how, at)) this.ports.used(tabId, how);
+    if (!this.own.claim(tabId, how, at)) this.ports.used(tabId, how);
   }
 }
 

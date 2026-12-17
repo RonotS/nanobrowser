@@ -13,27 +13,66 @@ function clock(start = 100_000) {
 }
 
 describe('OwnInput', () => {
-  it('takes what was made around a send for Bash AI’s own, and nothing before or after', () => {
+  /** One press sent at the clock's time and answered 80 ms later. */
+  function pressed() {
     const c = clock();
     const own = new OwnInput(c.now);
     const sentAt = c.t;
     const answered = own.begin(1, 'click');
     c.t += 80;
     answered();
-    expect(own.mine(1, 'click', sentAt - EARLY_MS)).toBe(true);
-    expect(own.mine(1, 'click', sentAt + 40)).toBe(true);
-    expect(own.mine(1, 'click', sentAt + 80 + LATE_MS)).toBe(true);
-    expect(own.mine(1, 'click', sentAt - EARLY_MS - 1)).toBe(false);
-    expect(own.mine(1, 'click', sentAt + 80 + LATE_MS + 1)).toBe(false);
+    return { c, own, sentAt };
+  }
+
+  it('takes what was made around a send for Bash AI’s own, and nothing before or after', () => {
+    for (const [after, mine] of [
+      [-EARLY_MS, true],
+      [40, true],
+      [80 + LATE_MS, true],
+      [-EARLY_MS - 1, false],
+      [80 + LATE_MS + 1, false],
+    ] as const) {
+      const { own, sentAt } = pressed();
+      expect(own.claim(1, 'click', sentAt + after)).toBe(mine);
+    }
+  });
+
+  it('takes one click for one press: a second one right after is the person’s, whichever the page tells first', () => {
+    const { own, sentAt } = pressed();
+    expect(own.claim(1, 'click', sentAt + 10)).toBe(true);
+    expect(own.claim(1, 'click', sentAt + 90)).toBe(false);
+    const other = pressed();
+    expect(other.own.claim(1, 'click', other.sentAt + 90)).toBe(true);
+    expect(other.own.claim(1, 'click', other.sentAt + 10)).toBe(false);
+  });
+
+  it('takes both clicks of a double click for its own, told in either order, and a third for the person’s', () => {
+    for (const order of [
+      [5, 125],
+      [125, 5],
+    ]) {
+      const { c, own, sentAt } = pressed();
+      c.t = sentAt + 120;
+      own.begin(1, 'click')();
+      expect(order.map(after => own.claim(1, 'click', sentAt + after))).toEqual([true, true]);
+      expect(own.claim(1, 'click', sentAt + 130)).toBe(false);
+    }
+  });
+
+  it('does not count keys: the page tells of a burst as one, and of one press more than once', () => {
+    const c = clock();
+    const own = new OwnInput(c.now);
+    own.begin(1, 'type')();
+    expect([own.claim(1, 'type', c.t), own.claim(1, 'type', c.t + 100)]).toEqual([true, true]);
   });
 
   it('tells clicks from keys, and one tab from another', () => {
     const c = clock();
     const own = new OwnInput(c.now);
     own.begin(1, 'type')();
-    expect(own.mine(1, 'type', c.t)).toBe(true);
-    expect(own.mine(1, 'click', c.t)).toBe(false);
-    expect(own.mine(2, 'type', c.t)).toBe(false);
+    expect(own.claim(1, 'type', c.t)).toBe(true);
+    expect(own.claim(1, 'click', c.t)).toBe(false);
+    expect(own.claim(2, 'type', c.t)).toBe(false);
   });
 
   it('is its own for as long as Chrome has not answered, and when a busy page tells of it late', () => {
@@ -42,12 +81,16 @@ describe('OwnInput', () => {
     const madeAt = c.t + 10;
     const answered = own.begin(1, 'click');
     c.t += 5_000;
-    expect(own.mine(1, 'click', c.t)).toBe(true);
     answered();
-    // The page was frozen: it says so 20 s later, with the time the event was made.
+    // The page was frozen: it says so 20 s later, with the time the event was made, after a later press was sent.
     c.t += 20_000;
     own.begin(1, 'click')();
-    expect(own.mine(1, 'click', madeAt)).toBe(true);
+    expect(own.claim(1, 'click', madeAt)).toBe(true);
+    expect(own.claim(1, 'click', c.t)).toBe(true);
+    const waiting = new OwnInput(c.now);
+    waiting.begin(1, 'click');
+    c.t += 5_000;
+    expect(waiting.claim(1, 'click', c.t)).toBe(true);
   });
 
   it('forgets a tab', () => {
@@ -55,7 +98,7 @@ describe('OwnInput', () => {
     const own = new OwnInput(c.now);
     own.begin(1, 'click')();
     own.forget(1);
-    expect(own.mine(1, 'click', c.t)).toBe(false);
+    expect(own.claim(1, 'click', c.t)).toBe(false);
   });
 });
 
@@ -89,27 +132,30 @@ describe('markOwnInput', () => {
     return { c, own, connection, attachment, send };
   }
 
-  it('notes a press, and a key on either way out; not a move, a wheel or a release', async () => {
+  it('notes a press of the main button, and a key on either way out; not a move, a wheel, a release or a right click', async () => {
     const { c, own, connection, attachment, send } = await attached();
     for (const type of ['mouseMoved', 'mouseWheel', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'right' });
     await send('Input.dispatchKeyEvent', { type: 'keyUp' });
     await send('Page.reload', {});
-    expect(own.mine(7, 'click', c.t) || own.mine(7, 'type', c.t)).toBe(false);
-    await send('Input.dispatchMouseEvent', { type: 'mousePressed' });
-    expect(own.mine(7, 'click', c.t)).toBe(true);
-    expect(own.mine(7, 'type', c.t)).toBe(false);
+    expect(own.claim(7, 'click', c.t) || own.claim(7, 'type', c.t)).toBe(false);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' });
+    expect(own.claim(7, 'click', c.t)).toBe(true);
+    expect(own.claim(7, 'type', c.t)).toBe(false);
     await attachment.page.keyDown('a' as never);
-    expect(own.mine(7, 'type', c.t)).toBe(true);
+    expect(own.claim(7, 'type', c.t)).toBe(true);
     // All of it went out, and the rest of the attachment still works.
     expect((attachment as unknown as Connection).log()).toEqual(connection.log());
-    expect(connection.log()).toHaveLength(7);
+    expect(connection.log()).toHaveLength(8);
   });
 
   it('closes the moment when the send fails, and passes the failure on', async () => {
     const { c, own, connection, send } = await attached();
     connection.fail = true;
-    await expect(send('Input.dispatchMouseEvent', { type: 'mousePressed' })).rejects.toThrow('detached');
-    expect(own.mine(7, 'click', c.t + LATE_MS + 1)).toBe(false);
+    await expect(send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })).rejects.toThrow(
+      'detached',
+    );
+    expect(own.claim(7, 'click', c.t + LATE_MS + 1)).toBe(false);
   });
 });
 
@@ -155,6 +201,15 @@ describe('PersonWatch', () => {
     watch.heard(1, 'click', c.t + 10);
     expect(used).toEqual([]);
     watch.heard(1, 'click', c.t + LATE_MS + 100);
+    expect(used).toEqual([[1, 'click']]);
+  });
+
+  it('passes on the person’s click made right after Bash AI’s own', async () => {
+    const { c, own, watch, used } = setup();
+    await watch.watch(1);
+    own.begin(1, 'click')();
+    watch.heard(1, 'click', c.t + 2);
+    watch.heard(1, 'click', c.t + 60);
     expect(used).toEqual([[1, 'click']]);
   });
 
