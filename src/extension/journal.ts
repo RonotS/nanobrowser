@@ -2,6 +2,7 @@
 // it. A bounded window of recent events (without the streaming text updates) is kept in storage.session, so a panel
 // that reconnects with `sinceSeq` gets what it missed; the reply streaming now is kept apart and sent whole. Text
 // updates are coalesced to about 50 ms.
+import { endsWriting } from '@src/ui/protocol';
 import type { PanelEvent, PanelEventBody } from '@src/ui/protocol';
 
 const WINDOW = 300;
@@ -12,6 +13,8 @@ interface ConversationJournal {
   seq: number;
   events: PanelEvent[];
   streaming?: { id: string; text: string; answer?: true };
+  /** The long call the reply is writing, for a panel that opens meanwhile. */
+  writing?: string;
   pendingUpdate?: ReturnType<typeof setTimeout>;
   persistTimer?: ReturnType<typeof setTimeout>;
   loaded: Promise<void>;
@@ -67,6 +70,10 @@ export class Journal {
     return this.#journal(conversationId).streaming;
   }
 
+  writing(conversationId: string): string | undefined {
+    return this.#journal(conversationId).writing;
+  }
+
   /** The events after `sinceSeq`, or null when the window no longer reaches back that far. */
   since(conversationId: string, sinceSeq: number): PanelEvent[] | null {
     const journal = this.#journal(conversationId);
@@ -90,6 +97,8 @@ export class Journal {
     }
     if (body.type === 'message_start')
       journal.streaming = { id: body.id, text: '', ...(body.answer ? { answer: true as const } : {}) };
+    if (body.type === 'writing') journal.writing = body.tool ?? undefined;
+    else if (endsWriting(body)) journal.writing = undefined;
     // A message that ends while another streams (the text before done's answer) leaves that one streaming.
     if (body.type === 'agent_end' || (body.type === 'message_end' && body.entry.id === journal.streaming?.id)) {
       clearTimeout(journal.pendingUpdate);

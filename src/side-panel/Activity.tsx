@@ -1,5 +1,5 @@
-// The activity block: a status line for the run, "Thinking…", "Working…" or "Waiting for you…" with the time so far
-// while it works, then "Worked for 12s", which opens one row per tool call in plain language, with its status, the
+// The activity block: a status line for the run, "Thinking…", "Writing the page…", "Working…" or "Waiting for you…" with
+// the time so far while it works, then "Worked for 12s", which opens one row per tool call in plain language, with its status, the
 // effect when the page did not react, how a write was allowed, and on expanding, the arguments (typed values masked),
 // the receipt and the error hint. Page strings are text nodes only.
 import { useEffect, useState } from 'react';
@@ -9,13 +9,23 @@ import type { MessageKey } from '@src/ui/i18n';
 import { activityLine, maskArgs } from './activity-label';
 import { ChevronIcon, SpinnerIcon } from '@src/ui/icons';
 
-/** What a working run is doing: waiting for the model, running a tool, or waiting for the user's answer. */
-export type Phase = 'thinking' | 'working' | 'waiting';
+/** What a working run is doing: the model thinks or writes, a tool runs, or the user's answer is waited for. */
+export type Phase = 'thinking' | 'writing' | 'working' | 'waiting';
 
 const PHASES: Record<Phase, MessageKey> = {
   thinking: 'panel.thinking',
+  writing: 'activity.writing',
   working: 'activity.working',
   waiting: 'activity.waiting',
+};
+
+/** What is written, for the tools whose call holds it; "Writing…" for any other. */
+const WRITING: Record<string, MessageKey> = {
+  create_page: 'activity.writingPage',
+  update_page: 'activity.writingPage',
+  create_google_doc: 'activity.writingDoc',
+  edit_google_doc: 'activity.writingDoc',
+  save_file: 'activity.writingFile',
 };
 
 const ICONS: Record<ToolRow['status'], string> = { running: '…', done: '✓', failed: '✗', skipped: '–', waiting: '!' };
@@ -33,10 +43,11 @@ const STATUS: Partial<Record<ToolRow['status'], Parameters<typeof t>[0]>> = {
   failed: 'act.failed',
 };
 
-/** The phase of a working run from its rows: a card waiting for the user, then a tool running, else the model. */
-export function phaseOf(rows: ToolRow[], waiting: boolean): Phase {
+/** The phase of a working run: a card waiting for the user, then a tool running, else the model, writing or thinking. */
+export function phaseOf(rows: ToolRow[], waiting: boolean, writing = false): Phase {
   if (waiting || rows.some(r => r.status === 'waiting')) return 'waiting';
-  return rows.some(r => r.status === 'running') ? 'working' : 'thinking';
+  if (rows.some(r => r.status === 'running')) return 'working';
+  return writing ? 'writing' : 'thinking';
 }
 
 /** "4s", "2m 5s", "1h 3m". */
@@ -64,16 +75,28 @@ function useNow(live: boolean): number {
 
 /**
  * `phase` is set while the run works and `start` is when it began, in ms; `end`, when its last reply came, gives
- * "Worked for" once it has stopped.
+ * "Worked for" once it has stopped. `writing`: the tool whose long call is being written.
  */
-export function Activity({ rows, phase, start, end }: { rows: ToolRow[]; phase?: Phase; start: number; end?: number }) {
+export function Activity({
+  rows,
+  phase,
+  writing,
+  start,
+  end,
+}: {
+  rows: ToolRow[];
+  phase?: Phase;
+  writing?: string | null;
+  start: number;
+  end?: number;
+}) {
   const [open, setOpen] = useState(false);
   const now = useNow(!!phase);
   const time = elapsed((phase ? now : (end ?? start)) - start);
   const status = phase ? (
     <>
       <SpinnerIcon size={14} className="text-nb-link motion-safe:animate-spin" />
-      <span>{t(PHASES[phase])}</span>
+      <span>{t((phase === 'writing' && WRITING[writing ?? '']) || PHASES[phase])}</span>
       <span className="tabular-nums opacity-60">{time}</span>
     </>
   ) : (

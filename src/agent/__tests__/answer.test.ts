@@ -11,7 +11,7 @@ import { closeDb } from '@src/store/db';
 import type { AgentEvent, DisplayEntry } from '@src/ui/protocol';
 import { runRows } from '@src/ui/protocol';
 import { joinCut } from '@src/ui/join-cut';
-import { ANSWER_UNFINISHED, keepWhole, NOT_KEPT_NOTE } from '../answer';
+import { ANSWER_UNFINISHED, keepWhole, NOT_KEPT_NOTE, ReplyView } from '../answer';
 import { firstScreenshot } from '../context';
 import { toDisplay } from '../display';
 import { conversationMarkdown } from '../export';
@@ -377,5 +377,41 @@ describe('the model’s thinking', () => {
     expect([3, 9, 10, 11, 16, 17].map(n => kept(n, true))).toEqual([3, 9, 3, 4, 9, 3]);
     // Never so many that the request gets too large for Command Center.
     expect(Math.max(...[4, 5, 6, 9].map(n => kept(n, true, 1_500_000)))).toBe(3);
+  });
+});
+
+describe('saying what is being written', () => {
+  const view = () => {
+    const events: AgentEvent[] = [];
+    const reply = new ReplyView(event => events.push(event), null);
+    return { reply, said: () => events.flatMap(e => (e.type === 'writing' ? [e.tool] : [])) };
+  };
+  const page = '{"tool":"create_page","arguments":{"html":"<h1>';
+
+  it('names a long call once, by Command Center’s own tool when it is one of its', () => {
+    const { reply, said } = view();
+    for (const chars of [40, 299, 300, 900]) reply.onWriting({ toolName: 'command_center_action', head: page, chars });
+    expect(said()).toEqual(['create_page']);
+    reply.onWriting({ toolName: 'save_file', head: '{"filename":"a.txt"', chars: 500 });
+    reply.onWriting({ toolName: 'command_center_action', head: '{"arguments":{', chars: 500 });
+    expect(said()).toEqual(['create_page', 'save_file', 'command_center_action']);
+  });
+
+  it('says nothing of a short call, or of text the user already sees', () => {
+    const { reply, said } = view();
+    reply.onWriting({ toolName: 'click', head: '{"ref":"a1"}', chars: 12 });
+    reply.onWriting({ toolName: 'done', head: '{"summary":"', chars: 5_000 });
+    reply.onWriting({ toolName: 'answer_part', head: '{"text":"', chars: 5_000 });
+    expect(said()).toEqual([]);
+  });
+
+  it('takes it back when the reply is asked again', () => {
+    const { reply, said } = view();
+    reply.restart();
+    expect(said()).toEqual([]);
+    reply.onWriting({ toolName: 'command_center_action', head: page, chars: 400 });
+    reply.restart();
+    reply.onWriting({ toolName: 'command_center_action', head: page, chars: 400 });
+    expect(said()).toEqual(['create_page', null, 'create_page']);
   });
 });

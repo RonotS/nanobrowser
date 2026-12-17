@@ -1,6 +1,6 @@
 {
   "name": "nanobrowser",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "private": true,
   "description": "AI web automation Chrome extension",
   "license": "Apache-2.0",

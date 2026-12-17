@@ -114,6 +114,16 @@ export interface StreamingToolInput {
   json: string;
 }
 
+/** A call to any tool while its arguments arrive: how they begin, and how long they are so far. */
+export interface WrittenCall {
+  toolName: string;
+  head: string;
+  chars: number;
+}
+
+/** How much of a call's arguments `WrittenCall.head` holds. */
+const HEAD_CHARS = 200;
+
 export interface TurnRequest {
   chat: ChatModel;
   system: string;
@@ -136,8 +146,13 @@ export interface TurnRequest {
    */
   onToolInput?: { tools: readonly string[]; update(input: StreamingToolInput): void };
   /**
-   * A reply cut off part way is asked again from the start: what `onTextDelta` and `onToolInput` passed on of it is to
-   * be taken back. Its tool calls never ran: the loop runs a reply's calls only once it has ended well.
+   * Any call as it is written, to say what the model is doing. It shows nothing of the call, so a reply that fails
+   * after it can still be asked again.
+   */
+  onWriting?: (call: WrittenCall) => void;
+  /**
+   * A reply cut off part way is asked again from the start: what `onTextDelta`, `onToolInput` and `onWriting` passed on
+   * of it is to be taken back. Its tool calls never ran: the loop runs a reply's calls only once it has ended well.
    */
   onRestart?: () => void;
   /**
@@ -313,6 +328,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
     let failure: unknown;
     // The arguments streaming for the calls `onToolInput` asked for, by call id.
     const inputs = new Map<string, StreamingToolInput>();
+    const written = new Map<string, WrittenCall>();
     try {
       const result = streamText({
         model: request.chat.model,
@@ -363,10 +379,17 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
           }
           case 'tool-input-start':
             lastIn = 'call';
+            written.set(part.id, { toolName: part.toolName, head: '', chars: 0 });
             if (part.inputEncoding !== 'text' && request.onToolInput?.tools.includes(part.toolName))
               inputs.set(part.id, { toolCallId: part.id, toolName: part.toolName, json: '' });
             break;
           case 'tool-input-delta': {
+            const call = written.get(part.id);
+            if (call && part.delta) {
+              if (call.head.length < HEAD_CHARS) call.head = (call.head + part.delta).slice(0, HEAD_CHARS);
+              call.chars += part.delta.length;
+              request.onWriting?.({ ...call });
+            }
             const input = inputs.get(part.id);
             if (!input || !part.delta) break;
             started = true;
@@ -511,7 +534,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
     // Cut off part way (Dec 8 2026: two of Marlon's answers ended "Failed to process successful response" when Command
     // Center restarted for a deploy): asked again from the start, the new server answering.
     if (attempt < policy.attempts && isBrokenStream(failure)) {
-      if (started) request.onRestart?.();
+      if (started || written.size) request.onRestart?.();
       await sleep(backoffMs(attempt, policy, failure), request.signal);
       if (request.signal?.aborted) {
         return { text: '', toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
@@ -519,6 +542,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       continue;
     }
     if (!started && attempt < policy.attempts && isRetryable(failure)) {
+      if (written.size) request.onRestart?.();
       await sleep(backoffMs(attempt, policy, failure), request.signal);
       if (request.signal?.aborted) {
         return { text, toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };

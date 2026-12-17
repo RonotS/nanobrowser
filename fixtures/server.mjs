@@ -207,11 +207,12 @@ async function handle(req, res) {
 }
 
 // A fake OpenAI-compatible model, so the extension's provider path can be checked with no network and no key.
-// A scripted reply is { text?, toolCalls?: [{ name, input, cutAt? }], finish?, status?, error?, delayMs?, quietMs?,
-// reasoning?, drop?, when? }. `reasoning` is streamed before the text; `quietMs` is a silence after the reply has begun,
-// as a long thought is; `cutAt` ends a tool call's input after that many characters; `drop` closes the connection where
-// the reply would have ended, without an end. A reply with `when` goes only to a request whose messages contain that text, so two runs at once (a main agent and its helper)
-// each get their own replies; the others go in order, to any request.
+// A scripted reply is { text?, toolCalls?: [{ name, input, cutAt?, writeMs? }], finish?, status?, error?, delayMs?,
+// quietMs?, reasoning?, drop?, when? }. `reasoning` is streamed before the text; `quietMs` is a silence after the reply
+// has begun, as a long thought is; `cutAt` ends a tool call's input after that many characters and `writeMs` is how long
+// writing it takes; `drop` closes the connection where the reply would have ended, without an end. A reply with `when`
+// goes only to a request whose messages contain that text, so two runs at once (a main agent and its helper) each get
+// their own replies; the others go in order, to any request.
 async function handleLlm(req, res, path) {
   if (path === '/__llm/script' && req.method === 'POST') {
     const script = JSON.parse((await readBody(req)) || '{}');
@@ -370,13 +371,14 @@ async function handleLlm(req, res, path) {
   }
   for (const [index, call] of (reply.toolCalls ?? []).entries()) {
     const input = JSON.stringify(call.input ?? {}).slice(0, call.cutAt);
-    // In pieces when it is cut, as a model writes it; whole otherwise.
-    const pieces = call.cutAt ? (input.match(/[\s\S]{1,24}/g) ?? ['']) : [input];
+    // In pieces when it is cut or written slowly, as a model writes it; whole otherwise.
+    const slow = call.cutAt || call.writeMs;
+    const pieces = slow ? (input.match(/[\s\S]{1,24}/g) ?? ['']) : [input];
     for (const [i, piece] of pieces.entries()) {
       const head = i ? {} : { id: call.id ?? `call_${index + 1}`, type: 'function' };
       const fn = { ...(i ? {} : { name: call.name }), arguments: piece };
       res.write(chunk({ tool_calls: [{ index, ...head, function: fn }] }));
-      if (call.cutAt) await new Promise(r => setTimeout(r, 15));
+      if (slow) await new Promise(r => setTimeout(r, call.writeMs ? call.writeMs / pieces.length : 15));
     }
   }
   if (reply.drop) return void res.destroy();

@@ -249,11 +249,22 @@ export type AgentEvent =
   | { type: 'message_update'; id: string; text: string; answer?: true }
   /** An entry was written: the panel adds or replaces it by id. */
   | { type: 'message_end'; entry: DisplayEntry }
+  /**
+   * The reply is writing a long call, by its tool's name (a page, a file), which shows only once it is finished. It
+   * holds until the reply's entry; null when the reply is asked again.
+   */
+  | { type: 'writing'; tool: string | null }
   | { type: 'tool_execution_start'; messageId: string; row: ToolRow }
   | { type: 'tool_execution_update'; messageId: string; row: ToolRow }
   | { type: 'tool_execution_end'; messageId: string; row: ToolRow }
   /** Compaction ran. */
   | { type: 'compacted'; tokensBefore: number; tokensAfter: number };
+
+/** Whether what a reply was writing (`writing`) is over: its entry came, or the next reply or the run's end did. */
+export function endsWriting(event: { type: string; entry?: { kind: string } }): boolean {
+  if (event.type === 'message_end') return event.entry?.kind === 'assistant';
+  return event.type === 'message_start' || event.type === 'agent_end';
+}
 
 export type PanelEventBody =
   | AgentEvent
@@ -277,6 +288,8 @@ export type PanelEventBody =
       prompts: OpenPrompt[];
       /** The reply streaming now, if any. */
       streaming?: { id: string; text: string; answer?: true };
+      /** The long call being written now, if any (`writing`). */
+      writing?: string;
       /** The live pair from `storage.session`; absent when there is none and the panel makes one. */
       live?: LivePair;
       /** Its helpers that have not ended. */

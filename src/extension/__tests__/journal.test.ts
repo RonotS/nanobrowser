@@ -36,6 +36,24 @@ describe('Journal', () => {
     expect(journal.since('c', 0)!.map(e => e.type)).toEqual(['message_start']);
   });
 
+  it('keeps what is being written until the reply’s entry, for a panel that opens meanwhile', () => {
+    const journal = new Journal();
+    const at = '2026-12-17T06:00:00.000Z';
+    journal.emit('c', { type: 'message_start', id: 'r' });
+    journal.emit('c', { type: 'writing', tool: 'create_page' });
+    // A helper's card, or a message sent meanwhile, does not end it.
+    journal.emit('c', { type: 'message_end', entry: { kind: 'user', id: 'u', text: 'Hi', at } });
+    expect(journal.writing('c')).toBe('create_page');
+    journal.emit('c', { type: 'message_end', entry: { kind: 'assistant', id: 'r', text: '', at, tools: [] } });
+    expect(journal.writing('c')).toBeUndefined();
+    journal.emit('c', { type: 'writing', tool: 'create_page' });
+    journal.emit('c', { type: 'writing', tool: null });
+    expect(journal.writing('c')).toBeUndefined();
+    journal.emit('c', { type: 'writing', tool: 'create_page' });
+    journal.emit('c', { type: 'agent_end', runId: 'x' });
+    expect(journal.writing('c')).toBeUndefined();
+  });
+
   it('keeps streaming through the end of another message, and stops at its own end', () => {
     vi.useFakeTimers();
     const journal = new Journal();

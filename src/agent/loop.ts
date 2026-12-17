@@ -1119,6 +1119,7 @@ export class AgentLoop {
       signal,
       onTextDelta: delta => view.onText(delta),
       onToolInput: { tools: Object.keys(SHOWN_TOOLS), update: input => view.onCall(input) },
+      onWriting: call => view.onWriting(call),
       // The reply was cut off part way and is asked again: what the panel showed of it goes.
       onRestart: () => view.restart(),
       canContinue: () => view.canContinue(),

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { elapsed, phaseOf } from '../Activity';
-import { Transcript } from '../Transcript';
+import { follows, Transcript } from '../Transcript';
 import type { DisplayEntry, ToolRow } from '@src/ui/protocol';
 
 const row = (status: ToolRow['status']): ToolRow => ({ toolCallId: status, tool: 'click', args: {}, status });
@@ -27,6 +27,31 @@ describe('activity status line', () => {
     expect(phaseOf([row('running'), row('waiting')], false)).toBe('waiting');
     expect(phaseOf([row('done')], true)).toBe('waiting');
     expect(phaseOf([row('done')], false)).toBe('thinking');
+  });
+
+  it('is Writing while the model writes, unless a tool runs or a card waits', () => {
+    expect(phaseOf([row('done')], false, true)).toBe('writing');
+    expect(phaseOf([row('running')], false, true)).toBe('working');
+    expect(phaseOf([], true, true)).toBe('waiting');
+  });
+
+  it.each([
+    [{ writing: 'create_page' }, null, 'Writing the page…'],
+    [{ writing: 'edit_google_doc' }, null, 'Writing the document…'],
+    [{ writing: 'save_file' }, null, 'Writing the file…'],
+    [{ writing: 'fill_form' }, null, 'Writing…'],
+    [{ writing: null }, { id: 'a', text: 'The answer so far' }, 'Writing…'],
+    [{ writing: null }, { id: 'a', text: '' }, 'Thinking…'],
+    [{ writing: null }, null, 'Thinking…'],
+  ])('a working run with %j and the text %j says %s', (live, streaming, says) => {
+    const html = renderToStaticMarkup(
+      <Transcript
+        entries={[user('u', '2026-10-08T10:00:00.000Z')]}
+        streaming={streaming}
+        live={{ waiting: false, startedAt: '2026-10-08T10:00:00.000Z', ...live }}
+      />,
+    );
+    expect(text(html)).toContain(`${says} `);
   });
 
   it('a finished run reads "Worked for", from when the run began to its last reply', () => {
@@ -128,5 +153,22 @@ describe('activity status line', () => {
       )?.length ?? 0;
     expect(lines({ waiting: false })).toBe(0);
     expect(lines()).toBe(2);
+  });
+});
+
+describe('following the answer down', () => {
+  it('goes on when more was added below before its own scroll was heard of', () => {
+    expect(follows(true, false, 0)).toBe(true);
+    expect(follows(true, false, 40)).toBe(true);
+    expect(follows(true, false, 900)).toBe(true);
+  });
+
+  it('stops when the reader scrolls up, and starts again near the end', () => {
+    expect(follows(true, true, 2)).toBe(false);
+    expect(follows(false, true, 300)).toBe(false);
+    expect(follows(false, false, 300)).toBe(false);
+    expect(follows(false, false, 39)).toBe(true);
+    // A view that got shorter moves up by itself and is still at its end.
+    expect(follows(true, true, 0)).toBe(true);
   });
 });

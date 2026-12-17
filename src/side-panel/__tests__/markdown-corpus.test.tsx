@@ -2,7 +2,7 @@
 // dangerous link and no raw HTML element.
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { isBareAddress, linkHost, Markdown, safeUrl, toCsv } from '../Markdown';
+import { isBareEmail, LinkedText, linkHost, Markdown, safeUrl, textNamesHost, toCsv } from '../Markdown';
 
 const render = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
 
@@ -49,11 +49,8 @@ describe('markup corpus', () => {
     expect(html).not.toContain('position:fixed');
   });
 
-  it('shows a link with its host, and keeps a bare address as text', () => {
+  it('shows a link with its host', () => {
     expect(render('[Reset your password](https://accounts.evil.example/reset)')).toContain('(accounts.evil.example)');
-    expect(render('Visit https://bare.example/path now')).not.toContain('<a ');
-    expect(render('<https://angle.example>')).not.toContain('<a ');
-    expect(render('[https://same.example](https://same.example)')).not.toContain('<a ');
     expect(render('[docs](https://docs.example/x)')).toContain('href="https://docs.example/x"');
     // Link text that names another host: the real host is shown beside it.
     const disguised = render('[https://bank.example/login](https://evil.example/x)');
@@ -63,6 +60,43 @@ describe('markup corpus', () => {
     expect(render('[paypal.com](https://pal.com/login)')).toContain('(pal.com)');
     expect(render('[Log in at pal.com today](https://pal.com/login)')).toContain('(pal.com)');
     expect(render('[docs.example/guide](https://docs.example/x)')).not.toContain('(docs.example)');
+  });
+
+  it.each([
+    ['Visit https://bare.example/path now', 'https://bare.example/path'],
+    ['- **Client emails:** https://bare.example/p/page-1', 'https://bare.example/p/page-1'],
+    ['It is at https://bare.example/p/page-1.', 'https://bare.example/p/page-1'],
+    ['(https://bare.example/a?b=1&c=2)', 'https://bare.example/a?b=1&amp;c=2'],
+    ['**https://bare.example/x**', 'https://bare.example/x'],
+    ['| Page |\n| - |\n| https://bare.example/x |', 'https://bare.example/x'],
+    ['<https://angle.example>', 'https://angle.example/'],
+    ['[https://same.example](https://same.example)', 'https://same.example/'],
+  ])('makes the address in %j a link, with nothing added to it', (text, href) => {
+    const html = render(text);
+    expect(html.match(/<a [^>]*href="[^"]*"/g)).toHaveLength(1);
+    expect(html).toContain(`href="${href}"`);
+    expect(html).not.toContain('text-nb-muted"> (');
+  });
+
+  it('names the real host of an address that reads as another, and leaves an email address as text', () => {
+    expect(render('Go to https://аpple.example/login')).toContain('(xn--pple-43d.example)');
+    expect(render('Go to https://bank.example@evil.example/login')).toContain('(evil.example)');
+    expect(render('Write to dana@harbor.example today')).not.toContain('<a ');
+    expect(render('[Write to Dana](mailto:dana@harbor.example)')).toContain('href="mailto:dana@harbor.example"');
+  });
+
+  it('makes the web addresses in what the user wrote links, and changes nothing else', () => {
+    const written = (text: string) => renderToStaticMarkup(<LinkedText text={text} />);
+    const html = written('See https://a.example/x?y=1, then\n**https://b.example/z** (https://c.example).');
+    expect([...html.matchAll(/href="([^"]*)"/g)].map(m => m[1])).toEqual([
+      'https://a.example/x?y=1',
+      'https://b.example/z',
+      'https://c.example/',
+    ]);
+    const plain = 'See https://a.example/x?y=1, then\n**https://b.example/z** (https://c.example).';
+    expect(html.replace(/<[^>]+>/g, '')).toBe(plain);
+    expect(written('javascript:alert(1) <b>file:///etc/passwd</b> https://')).not.toContain('<a ');
+    expect(written('No address here.')).toBe('No address here.');
   });
 
   it('shows a button in place of a remote image', () => {
@@ -88,10 +122,18 @@ describe('helpers', () => {
     expect(linkHost('https://аpple.example/')).toBe('xn--pple-43d.example');
   });
 
-  it('recognises a bare address', () => {
-    expect(isBareAddress('https://a.example/', 'https://a.example')).toBe(true);
-    expect(isBareAddress('a.example', 'https://a.example/')).toBe(true);
-    expect(isBareAddress('Click here', 'https://a.example/')).toBe(false);
+  it('recognises a bare email address', () => {
+    expect(isBareEmail('A@b.example', 'mailto:a@b.example')).toBe(true);
+    expect(isBareEmail('Write to us', 'mailto:a@b.example')).toBe(false);
+    expect(isBareEmail('https://a.example', 'https://a.example/')).toBe(false);
+  });
+
+  it('knows whether a text names its host', () => {
+    expect(textNamesHost('a.example', 'a.example')).toBe(true);
+    expect(textNamesHost('https://A.example:8080/x?y#z', 'a.example:8080')).toBe(true);
+    expect(textNamesHost('https://a.example@b.example/', 'b.example')).toBe(false);
+    expect(textNamesHost('See a.example', 'a.example')).toBe(false);
+    expect(textNamesHost('', '')).toBe(false);
   });
 
   it('writes CSV with quoting', () => {
