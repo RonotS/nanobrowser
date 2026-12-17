@@ -3,6 +3,7 @@
 // read) and `command_center_action` (tools that change something, which ask the user first in Ask mode). Two tools
 // rather than one, so a call's kind is known from its name alone, as for every other tool.
 import type { AgentTool } from './tools';
+import { AUTOMATIONS_WORK } from './automations';
 import { safeEnd } from '@src/llm/well-formed';
 import { argumentLines, FIND_PAGE, firstSentence, HOW_TO_VIDEO, signature } from '@src/store/command-center-tools';
 
@@ -15,6 +16,11 @@ export {
   HOW_TO_VIDEO,
   signature,
 } from '@src/store/command-center-tools';
+
+/** Saves an automation; its card always comes first (src/agent/automations.ts). */
+export const SAVE_AUTOMATION = 'save_automation';
+/** Pauses, resumes, runs or deletes one. */
+export const CHANGE_AUTOMATION = 'change_automation';
 
 export const CC_READ = 'command_center_read';
 export const CC_ACTION = 'command_center_action';
@@ -293,6 +299,7 @@ export function commandCenterPrompt(
     ...WORK_WELL,
     ...(tools.some(t => t.name === 'get_recipe') ? RECIPES_WORK.slice(0, 1) : []),
     ...(tools.some(t => t.name === 'save_recipe') ? RECIPES_WORK.slice(1) : []),
+    ...(tools.some(t => t.name === SAVE_AUTOMATION) ? AUTOMATIONS_WORK : []),
     '',
     reads.length ? `Read tools (${CC_READ}):` : '',
     ...reads.map(line),

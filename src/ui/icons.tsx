@@ -311,6 +311,20 @@ export const CalendarIcon = (p: IconProps) => (
   </Svg>
 );
 
+/** A clock inside a turning arrow: a job done on a schedule. */
+export const AutomationIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M20 12a8 8 0 1 1-2.6-5.9M20 3.5V8h-4.5" />
+    <path d="M12 8.5V12l2.5 1.6" />
+  </Svg>
+);
+
+export const PauseIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M9 6v12M15 6v12" />
+  </Svg>
+);
+
 /** A phone handset: Bash AI in a meeting by phone. */
 export const PhoneIcon = (p: IconProps) => (
   <Svg {...p}>

@@ -11,6 +11,7 @@ import { settingsStorage } from '@src/store/settings';
 import { freshCommandCenter } from '@src/store/command-center';
 import { START_SWEEP_DELAY_MS } from './temporary';
 import { listenForNotes } from './meet-notes';
+import { watchAutomationBadge } from './automation-badge';
 
 const DARK_DEFAULT_KEY = 'kai.darkDefault';
 
@@ -19,6 +20,8 @@ listenForPanels(runManager);
 listenForSelections(runManager);
 // Bash AI's notetaker in a Google Meet tab: the worker keeps the notes and the recording going without the panel.
 listenForNotes();
+// The number on the icon: results of the person's automations that wait to be read.
+watchAutomationBadge();
 // The watchdog alarm only wakes the worker; starting it is what restores an unfinished run.
 // The welcome page and the first shortcut on install. Unattended check builds are installed on every run, so they
 // skip both.

@@ -40,6 +40,10 @@
 //   POST /__cc/slow { ms }        a new comment takes that long to be kept, as on a real connection (0: at once)
 //   POST /__cc/from-teammate { pageUrl, pageTitle?, body, anchorOf? }   the teammate makes a comment and sends it to
 //                                 the person signed in (on the element of comment `anchorOf`, when named)
+//   /__cc/api/ai-browser/automations…   a stand-in for Command Center's automations (the `automations` check), with its
+//                                 paths and answers, kept in memory. Nothing runs by itself:
+//   POST /__cc/automation-run { id, result, waiting? }   a run of that one ends with this result; each of `waiting`
+//                                 ({ what, lines }) is a change that waits for the person's OK
 //   POST /__posthog/i/v0/e/       a fake PostHog capture endpoint for analytics: records each event; answers 503 while
 //                                 failures are queued
 //   GET  /__posthog/events        the events it received, oldest first
@@ -466,6 +470,141 @@ function ccShare(share) {
   };
 }
 
+// A stand-in for Command Center's automations (kinetic-command-center src/lib/automations-store.ts and
+// src/app/api/ai-browser/automations/**): one it saves keeps what the person chose, and a run is one the check ends
+// with /__cc/automation-run.
+const jobs = { list: [], runs: [], made: 0 };
+
+const jobNews = run => run.status !== 'running' && (run.unread || run.actions.some(a => a.status === 'waiting'));
+const jobRow = ({ actions, title: _title, automationId: _of, result, pages: _pages, error: _error, ...run }) => ({
+  ...run,
+  waiting: actions.filter(a => a.status === 'waiting').length,
+  peek: (result ?? '').split('\n')[0],
+});
+const jobView = job => {
+  const runs = jobs.runs.filter(r => r.automationId === job.id);
+  return {
+    ...job,
+    running: runs.some(r => r.status === 'running'),
+    news: runs.filter(jobNews).length,
+    runs: runs.map(jobRow),
+  };
+};
+const jobCount = () => ({
+  count: jobs.runs.filter(jobNews).length,
+  running: jobs.runs.filter(r => r.status === 'running').length,
+});
+
+/** What the card shows for a request: Command Center checks more than this; the check only needs its shape. */
+function jobDraft(args) {
+  return {
+    id: args.id ?? null,
+    title: args.title,
+    instructions: args.instructions,
+    when: 'Every weekday at 8:00 AM Central',
+    firstRun: 'Fri, Dec 18, 8:00 AM Central',
+    alsoClickup: false,
+    actions: (args.actions ?? []).map(a => ({
+      tool: a.tool,
+      label: a.tool === 'send_discord_message' ? 'Send a Discord message' : 'Create a ClickUp task',
+      what: a.what,
+      settled: Object.values(a.fixed ?? {}),
+      choice: a.do === 'on_its_own' ? 'auto' : 'ask',
+      askOnly: null,
+    })),
+  };
+}
+
+async function handleAutomations(req, res, rest) {
+  const method = req.method;
+  const data = value => send(res, 200, { data: value });
+  const body = method === 'GET' || method === 'DELETE' ? {} : JSON.parse((await readBody(req)) || '{}');
+  const all = text => data({ ...(text ? { text } : {}), automations: jobs.list.map(jobView) });
+  const [first, id] = rest;
+  if (!first && method === 'GET') return all();
+  if (first === 'preview') return data({ draft: jobDraft(body.arguments) });
+  if (!first && method === 'POST') {
+    const draft = jobDraft(body.arguments);
+    const job = { ...draft, id: `job${++jobs.made}`, status: 'active', nextRun: draft.firstRun };
+    job.actions = draft.actions.map((a, i) => ({ ...a, choice: body.choices?.[i] === 'auto' ? 'auto' : 'ask' }));
+    delete job.firstRun;
+    jobs.list.push(job);
+    return data({ id: job.id, text: `Saved "${job.title}". ${job.when}.` });
+  }
+  if (first === 'news') {
+    if (method === 'POST') for (const run of jobs.runs) run.unread = false;
+    return data(jobCount());
+  }
+  if (first === 'runs') {
+    const run = jobs.runs.find(r => r.id === id);
+    if (!run) return send(res, 404, { error: 'That result does not exist.' });
+    if (method === 'GET') return data({ run: { ...jobRow(run), ...run } });
+    run.unread = false;
+    return data(jobCount());
+  }
+  if (first === 'actions') {
+    const action = jobs.runs.flatMap(r => r.actions).find(a => a.id === id);
+    if (!action) return send(res, 404, { error: 'That does not exist.' });
+    if (action.status !== 'waiting') return send(res, 400, { error: 'That was already answered.' });
+    Object.assign(action, body.approve ? { status: 'done', result: 'Made.' } : { status: 'skipped' });
+    return data({ action });
+  }
+  const job = jobs.list.find(j => j.id === first);
+  if (!job) return send(res, 404, { error: 'That automation does not exist.' });
+  if (method === 'DELETE') {
+    jobs.list.splice(jobs.list.indexOf(job), 1);
+    jobs.runs = jobs.runs.filter(r => r.automationId !== job.id);
+    return all(`Deleted "${job.title}".`);
+  }
+  if (method === 'PATCH') job.actions = job.actions.map((a, i) => ({ ...a, choice: body.choices[i] }));
+  else if (body.do === 'run') jobs.runs.unshift(jobRun(job, { status: 'running', unread: false }));
+  else {
+    job.status = body.do === 'pause' ? 'paused' : 'active';
+    job.nextRun = job.status === 'paused' ? '' : 'Fri, Dec 18, 8:00 AM Central';
+  }
+  return all('Done.');
+}
+
+function jobRun(job, more) {
+  return {
+    id: `run${++jobs.made}`,
+    automationId: job.id,
+    title: job.title,
+    at: new Date().toISOString(),
+    when: 'Thu, Dec 17, 8:00 AM Central',
+    status: 'done',
+    byHand: false,
+    unread: true,
+    result: null,
+    error: null,
+    pages: [],
+    actions: [],
+    ...more,
+  };
+}
+
+function endJobRun(input) {
+  const job = jobs.list.find(j => j.id === input.id);
+  const going = jobs.runs.find(r => r.automationId === input.id && r.status === 'running');
+  const run = going ?? jobRun(job, {});
+  if (!going) jobs.runs.unshift(run);
+  Object.assign(run, {
+    status: 'done',
+    unread: true,
+    result: input.result,
+    actions: (input.waiting ?? []).map((a, i) => ({
+      id: `${run.id}a${i}`,
+      label: 'Create a ClickUp task',
+      what: a.what,
+      lines: a.lines,
+      auto: false,
+      status: 'waiting',
+      result: null,
+    })),
+  });
+  return run;
+}
+
 function readBytes(req) {
   return new Promise((resolveBody, reject) => {
     const chunks = [];
@@ -482,6 +621,8 @@ async function handleCommandCenter(req, res, url) {
     cc.comments.length = 0;
     cc.shares.length = 0;
     cc.notices.length = 0;
+    jobs.list.length = 0;
+    jobs.runs.length = 0;
     ccPictures.clear();
     ccSlowMs = 0;
     return send(res, 200, { ok: true });
@@ -522,6 +663,16 @@ async function handleCommandCenter(req, res, url) {
           .map(c => `<li>#${c.number} ${escapeHtml(c.body)}</li>`)
           .join('')}</ol>`,
     );
+  }
+  if (path === '/automation-run' && method === 'POST') {
+    return send(res, 200, endJobRun(JSON.parse(await readBody(req))));
+  }
+  // The side views the person's role opens: the one this stand-in has.
+  if (path === '/api/ai-browser/panel' && method === 'GET') return send(res, 200, { data: { views: ['automations'] } });
+  const automations = '/api/ai-browser/automations';
+  if (path.startsWith(automations)) {
+    if (req.headers.authorization !== 'Bearer fixture-token') return send(res, 401, { error: 'Sign in again.' });
+    return handleAutomations(req, res, path.slice(automations.length).split('/').filter(Boolean));
   }
   const base = '/api/ai-browser/comments';
   if (!path.startsWith(base)) return send(res, 404, { error: 'unknown endpoint' });

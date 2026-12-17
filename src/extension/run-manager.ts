@@ -12,6 +12,7 @@ import {
   asksFirst,
   CC_ACTION,
   CC_READ,
+  CHANGE_AUTOMATION,
   commandCenterAgentTools,
   commandCenterPrompt,
   FIND_PAGE,
@@ -19,8 +20,13 @@ import {
   GO_TO,
   HOW_TO_VIDEO,
   pageOfResult,
+  SAVE_AUTOMATION,
   strayAddress,
 } from '@src/agent/command-center';
+import { runSaveAutomation } from '@src/agent/automations';
+import { previewAutomation, saveAutomation } from '@src/store/automations';
+import type { ActionChoice } from '@src/store/automations';
+import { refreshAutomationBadge } from './automation-badge';
 import { howToCards } from '@src/store/how-to';
 import {
   allCommandCenterTools,
@@ -644,6 +650,8 @@ export class RunManager {
         // old, and the brief when it is more than ten, so a chat or a voice call started from it has what Command
         // Center added or learned since (not waited for).
         void freshCommandCenter().finally(() => void freshBrief());
+        // The number on the icon, too: whoever opens the panel is about to look.
+        void refreshAutomationBadge();
         return this.#subscribe(connection, command.tabId, command.conversationId, command.sinceSeq);
       case 'send':
         return this.#send(connection, command);
@@ -1332,6 +1340,26 @@ export class RunManager {
         isError: true,
       };
     }
+    if (name === SAVE_AUTOMATION && tool.via === 'bash-ai') {
+      const saved = await runSaveAutomation(
+        `${CC_ACTION} · ${name}`,
+        {
+          preview: () => previewAutomation(args, signal),
+          ask: async draft => {
+            const answer = await this.broker.open<{ outcome: string; choices?: ActionChoice[] }>(
+              conversationId,
+              'automation',
+              { draft },
+              signal,
+            );
+            return answer !== 'withdrawn' && answer?.outcome === 'save' ? (answer.choices ?? []) : null;
+          },
+          save: choices => saveAutomation(args, choices, signal),
+        },
+        argumentHelp(tool),
+      );
+      if (saved) return saved;
+    }
     if (asksFirst(tool, this.#modes.get(conversationId) ?? 'ask')) {
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
@@ -1367,6 +1395,8 @@ export class RunManager {
           console.warn(`[command-center] brief not refreshed after ${name}`, error),
         );
       }
+      // One paused, run or deleted: the number on the icon may change.
+      if (name === CHANGE_AUTOMATION && tool.via === 'bash-ai') void refreshAutomationBadge();
       // A page's How To video goes into the chat as a card the user plays there.
       if (name === HOW_TO_VIDEO && tool.via === 'bash-ai')
         await this.#showHowTo(conversationId, result.data, connection.url);

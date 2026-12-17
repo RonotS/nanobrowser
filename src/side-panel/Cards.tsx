@@ -7,17 +7,11 @@ import type { OpenPrompt } from '@src/ui/protocol';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
+import type { ActionChoice, AutomationDraft } from '@src/store/automations';
+import { ActionChoices } from './ActionChoices';
+import { plain, plainLines } from './plain';
 
-/** Page or model text for a card: one line of plain text with invisible and control characters removed. */
-export function plain(text: unknown): string {
-  return (
-    String(text ?? '')
-      // eslint-disable-next-line no-control-regex
-      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
-}
+export { plain };
 
 function showTab(tabId?: number): void {
   if (tabId !== undefined) void chrome.tabs.update(tabId, { active: true });
@@ -194,7 +188,9 @@ function InputCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
   const site = plain(d.site);
   return (
     <Frame title={t('card.input.title')} tone="agent">
-      <blockquote className="border-l-2 border-nb-sky pl-2">{plain(d.message)}</blockquote>
+      <blockquote className="max-h-96 overflow-y-auto whitespace-pre-wrap border-l-2 border-nb-sky pl-2">
+        {plainLines(d.message)}
+      </blockquote>
       <Line muted>{t('card.onSite', { site: site || t('card.noSite') })}</Line>
       <Line muted>{t('card.input.noSecrets')}</Line>
       {held !== null && held === value ? (
@@ -203,7 +199,7 @@ function InputCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
         </p>
       ) : null}
       <form
-        className="flex gap-2"
+        className="flex items-end gap-2"
         onSubmit={e => {
           e.preventDefault();
           if (held !== value && containsCardNumber(value)) {
@@ -212,11 +208,18 @@ function InputCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
           }
           answer({ outcome: 'continue', data: value });
         }}>
-        <input
+        {/* It grows with the answer: one question can ask several things. Enter sends, Shift+Enter starts a line. */}
+        <textarea
           aria-label={t('card.input.answer')}
+          rows={1}
           value={value}
           onChange={e => setValue(e.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-nb-border bg-nb-bg px-2 py-1 text-sm focus:border-nb-accent focus:outline-none focus:ring-2 focus:ring-nb-accent/25"
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            e.currentTarget.form?.requestSubmit();
+          }}
+          className="max-h-32 min-w-0 flex-1 resize-none rounded-lg border border-nb-border bg-nb-bg px-2 py-1 text-sm [field-sizing:content] focus:border-nb-accent focus:outline-none focus:ring-2 focus:ring-nb-accent/25"
         />
         <button type="submit" className={primary}>
           {t('composer.send')}
@@ -279,6 +282,56 @@ function CommandCenterActionCard({ prompt, answer }: { prompt: OpenPrompt; answe
         </button>
         <button type="button" className={secondary} onClick={() => answer('decline')}>
           {t('card.cc.decline')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
+/**
+ * An automation before it is saved (Aaron 2026-12-17: "record pre-approvals"): what it will do and when, as Command
+ * Center checked it, and for each change it may make, whether it happens on its own or waits for the person's OK. It
+ * comes in Auto mode too, because this press is what pre-approves.
+ */
+function AutomationCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const draft = prompt.data.draft as AutomationDraft;
+  const [choices, setChoices] = useState<ActionChoice[]>(() => draft.actions.map(a => a.choice));
+  const save = () => answer({ outcome: 'save', choices });
+  const decline = () => answer({ outcome: 'declined' });
+  return (
+    <Frame
+      title={t(draft.id ? 'card.automation.change' : 'card.automation.new')}
+      tone="write"
+      onKeyDown={e => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') save();
+        else if (e.key === 'Escape') {
+          e.stopPropagation();
+          decline();
+        }
+      }}>
+      <p className="font-medium">{plain(draft.title)}</p>
+      <Line>{plain(draft.when)}</Line>
+      <Line muted>
+        {t(draft.id ? 'card.automation.next' : 'card.automation.first', { when: plain(draft.firstRun) })}
+      </Line>
+      <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-nb-surface p-2 text-xs">
+        {plainLines(draft.instructions)}
+      </div>
+      {draft.actions.length ? (
+        <ActionChoices
+          actions={draft.actions}
+          choices={choices}
+          onChoose={(index, choice) => setChoices(current => current.map((c, i) => (i === index ? choice : c)))}
+        />
+      ) : null}
+      {draft.alsoClickup ? <Line muted>{t('automations.alsoClickup')}</Line> : null}
+      <Buttons>
+        <button type="button" className={primary} onClick={save}>
+          {t('card.automation.save')}
+        </button>
+        <button type="button" className={secondary} onClick={decline}>
+          {t('card.automation.decline')}
         </button>
       </Buttons>
     </Frame>
@@ -355,6 +408,8 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <PausedCard key={p.id} answer={reply} />;
           case 'cc-action':
             return <CommandCenterActionCard key={p.id} prompt={p} answer={reply} />;
+          case 'automation':
+            return <AutomationCard key={p.id} prompt={p} answer={reply} />;
           default:
             return null;
         }

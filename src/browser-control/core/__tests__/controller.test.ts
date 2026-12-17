@@ -119,6 +119,28 @@ describe('navigate from a page the debugger cannot attach to', () => {
   });
 });
 
+describe('ask_user on a page the debugger cannot attach to', () => {
+  it('keeps the answer: a question about something else needs no page', async () => {
+    const controller = await Controller.create({
+      attacher: {
+        attach: vi.fn(async () => {
+          throw new LayerError('PAGE_NOT_SUPPORTED', 'chrome://newtab cannot be controlled');
+        }),
+      },
+      tabs: { ...tabs, get: async () => ({ tabId: 9, url: 'chrome://newtab/', title: '' }) } as unknown as TabHost,
+      epochStore: { read: async () => null, write: async () => undefined },
+      prompt: { ask: async () => ({ outcome: 'continue', data: '8am, and it is pre-approved' }) } as never,
+    });
+    const session = controller.createSession({ capabilities: ['human'] });
+    session.shareTab(9);
+    const result = await session.call('ask_user', { kind: 'input', message: 'When?', tabId: 9 });
+    expect(result.ok).toBe(true);
+    expect(result.data).toEqual({ outcome: 'continue', data: '8am, and it is pre-approved' });
+    expect(result.text).toContain('answer: 8am, and it is pre-approved');
+    expect(result.text).toContain('page: not read (PAGE_NOT_SUPPORTED)');
+  });
+});
+
 describe('navigate removes its readiness listener', () => {
   it('removes it when the navigation fails', async () => {
     const attachment = {

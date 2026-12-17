@@ -5,6 +5,7 @@ import { siteOf } from '@src/browser-control';
 import type { RunStatus } from '@src/store/types';
 import type { ScopeTab } from '@src/ui/protocol';
 import { PANEL_PATH } from './panel';
+import { NEWS_COLOR } from './automation-badge';
 
 const KEY = 'nb.scope';
 
@@ -34,6 +35,16 @@ function colorOf(conversationId: string): chrome.tabGroups.Color {
   for (const c of conversationId) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   // @types/chrome types the colours as an enum of these same strings.
   return COLORS[h % COLORS.length] as unknown as chrome.tabGroups.Color;
+}
+
+/**
+ * Takes a tab's own mark off the icon. `null` gives the tab the number every tab shows (automation results to read,
+ * src/extension/automation-badge.ts) and its colour; an empty text would hide that number on this tab.
+ */
+async function clearTabBadge(tabId: number): Promise<void> {
+  // @types/chrome leaves out the null that Chrome documents.
+  await chrome.action.setBadgeText({ tabId, text: null as unknown as string }).catch(() => undefined);
+  await chrome.action.setBadgeBackgroundColor({ tabId, color: NEWS_COLOR }).catch(() => undefined);
 }
 
 const PREFIX: Partial<Record<RunStatus, string>> = { running: '● ', awaiting_user: '! ' };
@@ -165,7 +176,7 @@ export class TabScope {
       this.#grouping.delete(tabId);
     }
     if (!options.keepPanel) await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => undefined);
-    await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => undefined);
+    await clearTabBadge(tabId);
     this.hooks.changed(conversationId, [], [tabId]);
   }
 
@@ -216,12 +227,14 @@ export class TabScope {
     }
     const text = status === 'awaiting_user' || status === 'interrupted' ? '!' : status === 'running' ? '•' : '';
     for (const tabId of await this.tabsOf(conversationId)) {
-      await chrome.action.setBadgeText({ tabId, text }).catch(() => undefined);
-      if (text) {
-        await chrome.action
-          .setBadgeBackgroundColor({ tabId, color: text === '!' ? '#d97706' : '#2563eb' })
-          .catch(() => undefined);
+      if (!text) {
+        await clearTabBadge(tabId);
+        continue;
       }
+      await chrome.action.setBadgeText({ tabId, text }).catch(() => undefined);
+      await chrome.action
+        .setBadgeBackgroundColor({ tabId, color: text === '!' ? '#d97706' : '#2563eb' })
+        .catch(() => undefined);
     }
   }
 

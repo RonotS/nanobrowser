@@ -154,7 +154,7 @@ export function waitingText(kind: string, data: Record<string, unknown>): string
   if (kind === 'ask-takeover' && message) return `a step in its tab: ${message}`;
   if (kind === 'paused') return 'the user, who is using its page: it goes on when they press Continue in its chat';
   if (kind === 'save-file') return 'an OK to save a file, in its chat';
-  if (kind === 'write-card' || kind === 'cc-action' || kind === 'confirm' || kind === 'handover') {
+  if (['write-card', 'cc-action', 'automation', 'confirm', 'handover'].includes(kind)) {
     return 'an OK in its chat';
   }
   return message || 'the user, in its chat';

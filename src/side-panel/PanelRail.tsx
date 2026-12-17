@@ -3,9 +3,11 @@
 // Each is an icon with its name as a tooltip.
 import type { ReactNode } from 'react';
 import type { PanelView } from '@src/store/command-center';
+import { badgeText } from '@src/store/automations';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import {
+  AutomationIcon,
   CalendarIcon,
   ChatIcon,
   ListsIcon,
@@ -31,6 +33,7 @@ const ICONS: Record<RailView, ReactNode> = {
   quality: <ShieldIcon size={17} />,
   churn: <TrendDownIcon size={17} />,
   videos: <FilmIcon size={17} />,
+  automations: <AutomationIcon size={17} />,
   meeting: <PhoneIcon size={17} />,
   comments: <MarkerIcon size={17} />,
 };
@@ -42,6 +45,7 @@ export function PanelRail({
   live = false,
   notes = null,
   fresh = [],
+  results = 0,
 }: {
   views: PanelView[];
   current: RailView;
@@ -55,6 +59,8 @@ export function PanelRail({
   notes?: 'recording' | 'notes' | null;
   /** Views with something new since the person last opened them (an ad video just asked for): an accent dot. */
   fresh?: RailView[];
+  /** Automation results to look at: the number on the browser's icon, on the Automations icon too. */
+  results?: number;
 }) {
   return (
     <nav
@@ -64,7 +70,9 @@ export function PanelRail({
         const label =
           view === 'meeting' && notes
             ? t(notes === 'recording' ? 'rail.meetingRecording' : 'rail.meetingNotes')
-            : t(`rail.${view}` as MessageKey);
+            : view === 'automations' && results
+              ? t('rail.automationsNew', { n: results })
+              : t(`rail.${view}` as MessageKey);
         const on = view === current;
         return (
           <button
@@ -85,6 +93,13 @@ export function PanelRail({
               </span>
             ) : view === 'meeting' && live ? (
               <span aria-hidden className="absolute right-1 top-1 size-2 rounded-full bg-green-500" />
+            ) : view === 'automations' && results ? (
+              <span
+                aria-hidden
+                data-results={results}
+                className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-semibold leading-none text-white">
+                {badgeText(results)}
+              </span>
             ) : fresh.includes(view) && !on ? (
               <span aria-hidden data-fresh={view} className="absolute right-1 top-1 flex size-2">
                 <span className="absolute inline-flex size-full rounded-full bg-nb-accent opacity-75 motion-safe:animate-ping" />
