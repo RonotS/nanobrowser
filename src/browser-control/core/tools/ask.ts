@@ -74,9 +74,17 @@ export async function askUser(ctx: ToolContext, args: AskUserArgs): Promise<Tool
     );
   if (answer === 'cancelled') throw new LayerError('CANCELLED', 'The call was cancelled; the request was withdrawn.');
   if (answer.outcome === 'cancel') throw new LayerError('USER_DECLINED', 'The user cancelled the step.');
-  // The person changed the page outside the layer: return a full observation.
+  // The person may have changed the page outside the layer: return a full observation. What they answered is kept even
+  // when the page cannot be read (a new tab page, the Web Store, a tab closed meanwhile): a question about something
+  // else needs no page.
   tab.actionSeq++;
-  const observed = await snapshot(ctx, {});
+  let observed: ToolOutcome;
+  try {
+    observed = await snapshot(ctx, {});
+  } catch (error) {
+    if (!(error instanceof LayerError)) throw error;
+    observed = { lines: [`page: not read (${error.code})`] };
+  }
   return {
     ...observed,
     data: { outcome: 'continue', ...(answer.data !== undefined ? { data: answer.data } : {}) },

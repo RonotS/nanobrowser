@@ -68,6 +68,8 @@ import { TeachVideo } from './TeachVideo';
 import { PanelRail } from './PanelRail';
 import { MeetingView } from './MeetingView';
 import { CommentsView } from './CommentsView';
+import { AutomationsView } from './AutomationsView';
+import { automationNewsStorage } from '@src/store/automations';
 import { commentPagesStorage, commentsSeenStorage, freshCommentPages, newForMe } from '@src/store/page-comments';
 import { meetingStorage } from '@src/store/meeting-bot';
 import { notesStorage } from '@src/store/meeting-notes';
@@ -223,6 +225,7 @@ export function App() {
   const commentPages = useStorage(commentPagesStorage, null);
   const commentsSeen = useStorage(commentsSeenStorage, { forMe: null });
   const commentsFresh = newForMe(commentPages, commentsSeen.forMe);
+  const automationNews = useStorage(automationNewsStorage, null);
   const signedInToCommandCenter = commandCenter !== null;
   useEffect(() => {
     if (!signedInToCommandCenter) return undefined;
@@ -823,6 +826,8 @@ export function App() {
             client ? (
               <CommentsView tabId={client.tabId} onAsk={askFromSide} />
             ) : null
+          ) : view === 'automations' ? (
+            <AutomationsView key={railKey} onAsk={askFromSide} />
           ) : view !== 'chat' ? (
             <SideView
               key={`${view}:${railKey}:${view === 'videos' ? videosTick : ''}`}
@@ -1110,6 +1115,7 @@ export function App() {
           onPick={setView}
           live={inMeeting}
           notes={notesLive}
+          results={automationNews?.count ?? 0}
           fresh={[...(videosFresh ? (['videos'] as const) : []), ...(commentsFresh ? (['comments'] as const) : [])]}
         />
       </div>

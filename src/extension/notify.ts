@@ -14,6 +14,7 @@ const NEEDS: Record<string, (site: string) => string> = {
   'ask-input': () => 'Bash AI has a question for you.',
   'save-file': () => 'Bash AI asks before it saves a file.',
   'cc-action': () => 'Bash AI asks before it changes something in Command Center.',
+  automation: () => 'Bash AI asks before it saves an automation.',
   confirm: () => 'Bash AI has a question for you.',
   paused: site => `Bash AI paused while you use ${site}.`,
 };

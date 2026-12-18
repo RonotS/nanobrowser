@@ -15,6 +15,50 @@ const card = (kind: OpenPrompt['kind'], data: Record<string, unknown>): OpenProm
 const render = (p: OpenPrompt) => renderToStaticMarkup(<Cards prompts={[p]} answer={() => undefined} />);
 
 describe('cards', () => {
+  it('an automation shows what it does, when, and the choice for each change before it is saved', () => {
+    const draft = {
+      id: null,
+      title: 'Morning check',
+      instructions: 'Read the accounts.\nWrite the three worst.',
+      when: 'Every weekday at 8:00 AM Central',
+      firstRun: 'Fri, Dec 18, 8:00 AM Central',
+      alsoClickup: true,
+      actions: [
+        {
+          tool: 'send_discord_message',
+          label: 'Send a Discord message',
+          what: 'Post the summary',
+          settled: ['#floor'],
+          choice: 'auto',
+          askOnly: null,
+        },
+        {
+          tool: 'update_client_status',
+          label: 'Change a client',
+          what: 'Mark the client churned',
+          settled: [],
+          choice: 'auto',
+          askOnly: 'It always waits for your OK.',
+        },
+      ],
+    };
+    const html = render(card('automation', { draft }));
+    expect(html).toMatch(/<h2[^>]*>Save this automation\?<\/h2>/);
+    for (const text of ['Morning check', 'Every weekday at 8:00 AM Central', 'First run: Fri, Dec 18', '#floor'])
+      expect(html).toContain(text);
+    expect(html).toContain('Read the accounts.\nWrite the three worst.');
+    expect(html).toContain('Also sent to you in ClickUp');
+    const pressed = [...html.matchAll(/aria-pressed="(true|false)"( disabled="")?/g)].map(
+      m => m[1] + (m[2] ? '!' : ''),
+    );
+    // The first may run on its own; the second only ever asks, whatever was requested, and cannot be switched.
+    expect(pressed).toEqual(['true', 'false', 'false!', 'true']);
+    expect(html).toContain('It always waits for your OK.');
+    expect(render(card('automation', { draft: { ...draft, id: 'a1' } }))).toContain(
+      'Save this change to the automation?',
+    );
+  });
+
   it('a take-over the agent asks for keeps its own title, even when the agent copies the detected-step title', () => {
     const html = render(
       card('ask-takeover', {

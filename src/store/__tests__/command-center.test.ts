@@ -484,7 +484,7 @@ describe("Bash AI's own tools and the brief", () => {
     expect(await readPanelViews()).toEqual(['tasks', 'lists']);
     expect(await readPanel('tasks')).toMatchObject({ tasks: [], source: 'clickup' });
     expect(urls).toEqual([
-      `${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos`,
+      `${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos,automations`,
       `${BASE}/api/ai-browser/panel?view=tasks`,
     ]);
   });
@@ -778,7 +778,7 @@ describe('ad videos and the Videos view', () => {
     });
     const { readPanelViews } = await import('../command-center');
     expect(await readPanelViews()).toEqual(['tasks', 'videos']);
-    expect(asked).toBe(`${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos`);
+    expect(asked).toBe(`${BASE}/api/ai-browser/panel?known=tasks,prep,lists,quality,churn,videos,automations`);
   });
 
   it("reads render_ad_video's choices from Command Center, and none for a role without ad videos", async () => {

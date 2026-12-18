@@ -53,7 +53,8 @@ export function SideView({
   onTalk,
   onRevise,
 }: {
-  view: PanelView;
+  /** Automations have a view of their own (AutomationsView). */
+  view: Exclude<PanelView, 'automations'>;
   onAsk: Ask;
   /** Starts a voice prep call about this client call. */
   onTalk: (call: PanelPrepCall) => void;

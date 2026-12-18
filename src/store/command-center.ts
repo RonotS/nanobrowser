@@ -10,6 +10,7 @@ import { syncCommandCenterProviders } from './command-center-providers';
 import type { CommandCenterProvider } from './command-center-providers';
 import { createStorage } from './storage';
 import { howToCards } from './how-to';
+import type { Automation } from './automations';
 
 export { CC_PROVIDER_IDS, isCommandCenterProvider } from './command-center-providers';
 
@@ -877,7 +878,7 @@ export async function setViewAs(member: ViewAs | null): Promise<CommandCenterCon
    churn risk, ad videos. */
 
 /** The side views this build can show. A view Command Center adds later is left off the rail until a build knows it. */
-export const PANEL_VIEWS = ['tasks', 'prep', 'lists', 'quality', 'churn', 'videos'] as const;
+export const PANEL_VIEWS = ['tasks', 'prep', 'lists', 'quality', 'churn', 'videos', 'automations'] as const;
 export type PanelView = (typeof PANEL_VIEWS)[number];
 
 export const isPanelView = (v: unknown): v is PanelView => PANEL_VIEWS.includes(v as PanelView);
@@ -928,6 +929,7 @@ export interface PanelListLink {
 }
 
 export interface PanelData {
+  automations: { automations: Automation[] };
   tasks: { tasks: PanelTask[]; source: 'clickup' | 'mirror' };
   /** The CSM Space calendar's client calls. `calendars`: the CSMs whose calendars are read; `connected`: any are. */
   prep: { connected: boolean; calendars: string[]; calls: PanelPrepCall[] };
