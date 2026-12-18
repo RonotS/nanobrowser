@@ -204,8 +204,6 @@ defineCheck({
       ]);
       await panel(id, 'type-send', { text: 'Write the notes' });
       await until(async () => (await form(id)).notes.length > 20, 'the typing');
-      // Past the moment after its own click into the field, in which a click is taken for its own (LATE_MS).
-      await sleep(500);
       await personClicks(id, await middle(id, 'h1'));
       report.cardWhileTypingMs = await until(carded, 'the card while it types');
       const part = (await form(id)).notes.length;
@@ -219,6 +217,43 @@ defineCheck({
       report.messageTold =
         told3.includes('interrupted: the user clicked') && told3.includes('Leave the notes as they are');
       assert(report.messageTold, `the message ${JSON.stringify(report)}`);
+
+      // 3b. A click right after its own, in the time in which a click could be its own (LATE_MS): its own press accounts
+      // for one click, so this one is the person's, at every moment of that time.
+      report.rightAfterMs = [];
+      for (const wait of [0, 60, 150]) {
+        await reload();
+        await scriptReplies([
+          { toolCalls: [{ name: 'click', input: button('Add tile') }] },
+          { toolCalls: [{ name: 'click', input: button('Add tile') }], delayMs: 1_000 },
+          done(`Carried on after ${wait}.`),
+        ]);
+        const at = await middle(id, 'h1');
+        const pressed = new Promise<void>(resolve => {
+          const own = (message: unknown) => {
+            if ((message as { type?: string })?.type !== PERSON_INPUT) return;
+            chrome.runtime.onMessage.removeListener(own);
+            resolve();
+          };
+          chrome.runtime.onMessage.addListener(own);
+        });
+        await panel(id, 'type-send', { text: 'Add two tiles' });
+        await pressed;
+        if (wait) await sleep(wait);
+        await personClicks(id, at);
+        const cardMs = await until(carded, `the card after a click ${wait} ms after its own`);
+        // The person's click can land between its own press and release, which may then add no tile.
+        await sleep(100);
+        const tiles = (await form(id)).count;
+        await sleep(1_500);
+        (report.rightAfterMs as unknown[]).push({ wait, cardMs, tiles, later: (await form(id)).count });
+        assert(
+          (await form(id)).count === tiles && (tiles === 'Tiles: 1' || (wait === 0 && tiles === 'Tiles: 0')),
+          `it went on after ${wait} ms ${JSON.stringify(report)}`,
+        );
+        await panel(id, 'click', { label: 'Continue' });
+        await waitForText(id, `Carried on after ${wait}.`);
+      }
 
       // 4. What does not count: moving, scrolling, a right click, the list's scrollbar, copying, the arrow keys on the
       // page. Then a key in the frame of the other site, which does; and Stop while it is paused.
