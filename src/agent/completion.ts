@@ -66,6 +66,30 @@ export function refusal(open: DebtEntry[]): string {
     )}. Observe the page (snapshot, find or read) to verify, then call done again, or call done with "partial".`;
 }
 
+/** Asks for the check an answer in plain text went without. The answer in `done` then takes its place (`repeats`). */
+export function plainEndingNote(open: DebtEntry[]): string {
+  return `you answered, but you have not seen the result of ${open.length === 1 ? 'this action' : 'these actions'}: ${open
+    .map(d => d.label)
+    .join(
+      '; ',
+    )}. Observe the page (snapshot, find or read) to verify, then call done with an honest outcome. Its summary takes the place of your answer: give the whole answer, corrected where the page shows something else.`;
+}
+
+const contentWords = (text: string) =>
+  new Set((text.toLowerCase().match(/[\p{L}\p{N}$%.']+/gu) ?? []).filter(w => w.length >= 4));
+
+/**
+ * Whether the final answer says an earlier one again, so only the final one is kept on screen. A final answer that
+ * only adds to it ("Checked: it was saved") does not, and both stay. The team's 23 repeated answers held 66% to 100%
+ * of the first one's words.
+ */
+export function repeats(before: string, final: string): boolean {
+  const first = contentWords(before);
+  if (!first.size) return false;
+  const again = contentWords(final);
+  return [...first].filter(w => again.has(w)).length / first.size >= 0.6;
+}
+
 /** The lines the final answer adds for actions that can never be verified. */
 export function unverifiedLines(items: DebtEntry[]): string[] {
   return items.filter(d => d.state === 'unverifiable').map(d => `${d.label}: not verified, the tab closed.`);

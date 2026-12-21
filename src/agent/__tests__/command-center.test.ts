@@ -279,6 +279,8 @@ describe("the map of the company's apps", () => {
     expect(prompt).toContain(HOW_TO_WORK);
     expect(HOW_TO_WORK).toMatch(/how to get to or how to use a Command Center page/);
     expect(HOW_TO_WORK).toMatch(/instead of pasting a link/);
+    // Seven videos under ten questions on Dec 17 2026, most of them about another page.
+    expect(HOW_TO_WORK).toMatch(/For any other question .*show no video/);
     expect(commandCenterPrompt([...TOOLS, FIND_PAGE_TOOL])).not.toContain(HOW_TO_VIDEO);
   });
 

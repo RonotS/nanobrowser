@@ -15,6 +15,7 @@ import './instant';
 import './page-pause';
 import './long-answer';
 import './panel-reading';
+import './panel-one-answer';
 import './panel-helpers';
 import './page-border';
 import './page-comments';

@@ -7,7 +7,9 @@ import { activeBranch, appendEntry, createConversation } from '@src/store/conver
 import { closeDb } from '@src/store/db';
 import { AgentLoop } from '../loop';
 import type { LoopOptions } from '../loop';
-import { announcedNextStep, clearsDebt, createsDebt } from '../completion';
+import { announcedNextStep, clearsDebt, createsDebt, repeats } from '../completion';
+import { toDisplay } from '../display';
+import type { AgentEvent } from '@src/ui/protocol';
 import { toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, failed, ok, receipt } from '../testing/fake-layer';
 
@@ -185,18 +187,98 @@ describe('ending with plain text', () => {
     expect(notes).toBe(0);
   });
 
-  it('after a mutation: one note, then partial', async () => {
+  it('after a page action whose result was seen, the answer ends the run and is not asked for again', async () => {
     const layer = new FakeLayer({ click: () => effect(4) });
     const { end, notes } = await run(
       [
         { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
-        { text: 'Done, I think.' },
-        { text: 'Really done.' },
+        { text: 'One client is stuck: Northgate Baths.' },
+        doneCall('success', 'd', 'One client is stuck: Northgate Baths.'),
+      ],
+      layer,
+    );
+    expect(end).toMatchObject({ status: 'done', outcome: 'success', turns: 2 });
+    expect(notes).toBe(0);
+  });
+
+  it('also when the result was seen by a later read', async () => {
+    const layer = new FakeLayer({ click: () => noEffect, read: () => ok('r', { page: page(3, 'none') }) });
+    const { end, notes } = await run(
+      [
+        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
+        { toolCalls: [call('read', {}, 'r')] },
+        { text: 'The list has three rows.' },
+      ],
+      layer,
+    );
+    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    expect(notes).toBe(0);
+  });
+
+  const shown = async (conversationId: string) =>
+    toDisplay(await activeBranch(conversationId)).flatMap(e => (e.kind === 'assistant' && e.text ? [e.text] : []));
+  const first = 'The new note is saved on the Northgate Baths record, under Notes, with the starting price in it.';
+
+  it('an action nobody saw the result of is checked first, and the final answer takes the place of the first', async () => {
+    const events: AgentEvent[] = [];
+    const layer = new FakeLayer({ click: () => noEffect, read: () => ok('r', { page: page(4) }) });
+    const { end, notes, loop } = await run(
+      [
+        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
+        { text: first },
+        { toolCalls: [call('read', {}, 'r')] },
+        doneCall('success', 'd', `${first} The page shows it.`),
+      ],
+      layer,
+      { emit: e => events.push(e) },
+    );
+    expect(notes).toBe(1);
+    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    // One answer after a reload, and one on the open panel.
+    expect(await shown(loop.writer.conversationId)).toEqual([`${first} The page shows it.`]);
+    const panel = new Map<string, string>();
+    for (const e of events)
+      if (e.type === 'message_end' && e.entry.kind === 'assistant') panel.set(e.entry.id, e.entry.text);
+    expect([...panel.values()].filter(Boolean)).toEqual([`${first} The page shows it.`]);
+  });
+
+  it('the note names the action, and a final answer that only adds to the first keeps both', async () => {
+    const layer = new FakeLayer({ click: () => noEffect, read: () => ok('r', { page: page(4) }) });
+    const { loop } = await run(
+      [
+        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
+        { text: first },
+        { toolCalls: [call('read', {}, 'r')] },
+        doneCall('success', 'd', 'Checked: nothing to correct.'),
+      ],
+      layer,
+    );
+    expect(await shown(loop.writer.conversationId)).toEqual([first, 'Checked: nothing to correct.']);
+    const note = (await activeBranch(loop.writer.conversationId)).find(
+      e => e.type === 'message' && e.appOwned?.kind === 'notice',
+    );
+    expect(JSON.stringify(note)).toMatch(/you have not seen the result of this action: .*click/);
+  });
+
+  it('answered twice in plain text: the run ends as partial, with the second one', async () => {
+    const layer = new FakeLayer({ click: () => noEffect });
+    const { end, notes, loop } = await run(
+      [
+        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
+        { text: first },
+        { text: `${first} Not checked.` },
       ],
       layer,
     );
     expect(notes).toBe(1);
     expect(end).toMatchObject({ status: 'done', outcome: 'partial' });
+    expect(await shown(loop.writer.conversationId)).toEqual([`${first} Not checked.`]);
+  });
+
+  it('knows a repeated answer from one that adds to it', () => {
+    expect(repeats(first, `${first} The page shows it.`)).toBe(true);
+    expect(repeats(first, 'Checked: the note is there.')).toBe(false);
+    expect(repeats('', first)).toBe(false);
   });
 });
 

@@ -146,7 +146,7 @@ export type EntryBody =
     }
   | {
       type: 'ui';
-      kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media' | 'helper' | 'how-to';
+      kind: 'write-card' | 'handover' | 'notice' | 'download' | 'media' | 'helper' | 'how-to' | 'replaced';
       data: unknown;
     }
   | { type: 'intent'; toolCallId: string; tool: string; args: unknown }

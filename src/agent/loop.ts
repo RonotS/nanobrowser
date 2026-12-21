@@ -24,6 +24,7 @@ import {
 } from './answer';
 import type { Kept, OpenAnswer } from './answer';
 import { assistantDisplay, continueDisplay, userDisplay } from './display';
+import type { AssistantDisplay } from './display';
 import type { HostPort, LayerPort, PausePort, PersonUse } from './ports';
 import { note, RunWriter, storedResult } from './records';
 import {
@@ -32,7 +33,9 @@ import {
   createsDebt,
   debtLabel,
   nextStepRefusal,
+  plainEndingNote,
   refusal,
+  repeats,
   unverifiedLines,
 } from './completion';
 import type { DebtEntry } from './completion';
@@ -285,6 +288,9 @@ export class AgentLoop {
   /** Some page action reached the page in this run: a plain-text ending then needs done. */
   #mutated = false;
   #plainEndings = 0;
+  /** What the panel shows of the last reply, and a plain answer the user has read that still had actions to check. */
+  #replyShown: AssistantDisplay | null = null;
+  #plain: AssistantDisplay | null = null;
   /** A final answer that only said what came next was sent back once in this run (`announcedNextStep`). */
   #nextStepSentBack = false;
   #doneRefusals = 0;
@@ -878,13 +884,25 @@ export class AgentLoop {
         );
         return null;
       }
-      if (!this.#mutated) return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
-      // Plain text after a mutation: one note, then partial.
-      this.#plainEndings++;
-      if (this.#plainEndings >= 2) {
-        return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
+      const ended = { usage: this.#usage, turns: this.#turns };
+      if (!this.#mutated) return { status: 'done', outcome: 'success', ...ended };
+      await this.#retireLostTabs();
+      const unseen = this.#debt.filter(d => d.state === 'open');
+      // The user has read this answer, and the result of every action was seen. Asked for a `done` as well, the model
+      // wrote the same answer out again: all 23 answers the team got twice (Dec 4 to 17 2026) came from that request.
+      if (!unseen.length && reply.text?.trim()) {
+        const lost = unverifiedLines(this.#debt);
+        if (lost.length) await this.#noteOnce('unverified', lost.join('\n'));
+        return { status: 'done', outcome: lost.length ? 'partial' : 'success', ...ended };
       }
-      await this.writer.appNote('you acted on a page in this run; finish with `done` and an honest outcome.');
+      this.#plainEndings++;
+      if (this.#plainEndings >= 2) return { status: 'done', outcome: 'partial', ...ended };
+      this.#plain = reply.text?.trim() ? this.#replyShown : null;
+      await this.writer.appNote(
+        this.#plain
+          ? plainEndingNote(unseen)
+          : 'you acted on a page in this run; finish with `done` and an honest outcome.',
+      );
       return null;
     }
     if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
@@ -1022,6 +1040,7 @@ export class AgentLoop {
             emit({ type: 'message_end', entry: shown });
             if (whole) end.summary = shown.text;
           }
+          await this.#hideRepeated(end.summary ?? reply.text ?? '');
           return this.#end(end);
         }
         // A summary that streamed for a done the loop refused (or could not read) is not the answer: it goes.
@@ -1068,6 +1087,15 @@ export class AgentLoop {
   async #dropAnswer(answer: OpenAnswer): Promise<void> {
     this.options.emit({ type: 'message_end', entry: { ...answer.display, text: '' } });
     await this.writer.appNote(NOT_KEPT_NOTE);
+  }
+
+  /** The answer the user read before its actions were checked goes when the final one says it again. */
+  async #hideRepeated(final: string): Promise<void> {
+    const plain = this.#plain;
+    this.#plain = null;
+    if (!plain || !repeats(plain.text, final)) return;
+    await this.writer.ui('replaced', { entry: plain.id });
+    this.options.emit({ type: 'message_end', entry: { ...plain, text: '' } });
   }
 
   #end(end: Partial<LoopEnd> & { status: RunStatus }): LoopEnd {
@@ -1159,6 +1187,7 @@ export class AgentLoop {
       );
       const display = this.#joined ? continueDisplay(this.#joined.display, entry) : assistantDisplay(entry);
       emit({ type: 'message_end', entry: display });
+      this.#replyShown = display;
       if (kept) {
         // The rest of a cut `done` that came as plain text, and was cut as well, is still that answer.
         const of = this.#joined?.in === 'done' ? 'done' : kept.in;

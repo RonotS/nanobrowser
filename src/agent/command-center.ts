@@ -248,9 +248,11 @@ const RECIPES_WORK = [
 
 /**
  * Added when Command Center has how_to_video (Aaron 2026-12-07: "when someone asks how to access a certain page in the
- * command center, you can refer them to the how-to videos"). The panel shows the video as a card they play there.
+ * command center, you can refer them to the how-to videos"). The panel shows the video as a card they play there. Only
+ * when they ask how to get to or use a page, or for a video (Aaron 2026-12-20): used to look things up, it put seven videos under
+ * ten questions, most of them about another page.
  */
-export const HOW_TO_WORK = `- When the user asks how to get to or how to use a Command Center page, or asks for a video of it, tell them the clicks and show the page's How To video with ${HOW_TO_VIDEO}: it appears in the chat as a video they can play there, so say it is there instead of pasting a link. Not every page has one; when there is none, say so and give the clicks. Open the page only when they ask to go there.`;
+export const HOW_TO_WORK = `- When the user asks how to get to or how to use a Command Center page, or asks for a video of it, tell them the clicks and show the page's How To video with ${HOW_TO_VIDEO}, by the page's exact name: it appears in the chat at once as a video they can play there, so say it is there instead of pasting a link. Not every page has one; when there is none, say so and give the clicks. For any other question (which page shows something, where it is changed, what a number means, anything in the dialer) answer it and show no video: ${HOW_TO_VIDEO} is not a way to look something up. Open the page only when they ask to go there.`;
 
 export function commandCenterPrompt(
   tools: CommandCenterToolInfo[],

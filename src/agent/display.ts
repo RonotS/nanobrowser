@@ -38,7 +38,7 @@ export function userDisplay(entry: EntryOf<'message'>): Extract<DisplayEntry, { 
   };
 }
 
-type AssistantDisplay = Extract<DisplayEntry, { kind: 'assistant' }>;
+export type AssistantDisplay = Extract<DisplayEntry, { kind: 'assistant' }>;
 
 /** What the model wrote as plain text in a reply. */
 function plainText(entry: EntryOf<'message'>): string {
@@ -167,6 +167,10 @@ export function toDisplay(branch: Entry[]): DisplayEntry[] {
         prompt: string;
       };
       out.push({ kind: 'media', id: e.id, ...data, at: e.at });
+    } else if (e.type === 'ui' && e.kind === 'replaced') {
+      // An answer the final one says again (the loop's `#hideRepeated`): its steps stay, its words go.
+      const at = place((e.data as { entry?: string }).entry);
+      if (at >= 0) out[at] = { ...(out[at] as AssistantDisplay), text: '' };
     } else if (e.type === 'ui' && e.kind === 'how-to') {
       const data = e.data as Omit<Extract<DisplayEntry, { kind: 'how-to' }>, 'kind' | 'id' | 'at'>;
       out.push({ kind: 'how-to', id: e.id, ...data, at: e.at });
