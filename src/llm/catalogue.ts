@@ -160,6 +160,7 @@ export const rows: CatalogueRow[] = [
   { id: 'gemini-3', match: range('gemini-V-flash(?:-lite)?'), since: '3', ...cloud(1_048_576), reasoning: 'optional', checked: D, source: 'https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite; https://ai.google.dev/gemini-api/docs/thinking' },
   { id: 'gemini-2-5-pro', match: range('gemini-V-pro'), since: '2.5', ...cloud(1_048_576), reasoning: 'always', checked: D, source: 'https://ai.google.dev/gemini-api/docs/thinking' },
   { id: 'gemini-2-5', match: range('gemini-V-flash(?:-lite)?'), since: '2.5', ...cloud(1_048_576), reasoning: 'optional', checked: D, source: 'https://ai.google.dev/gemini-api/docs/thinking' },
+  { id: 'gemini-4', match: range('gemini-V-(?:argon|carbon|neon|hydrogen|helium)'), since: '4', ...cloud(1_048_576), reasoning: 'always', wire: { xhigh: 'high' }, checked: '2026-12-21', source: 'https://ai.google.dev/gemini-api/docs/thinking; the API (4 Carbon refuses minimal and xhigh); @ai-sdk/google@4.0.104 resolveGemini3ThinkingConfig (sends high at most)' },
   { id: 'gemini-family', match: /^gemini-/, family: true, ...cloud(1_048_576), reasoning: 'always', checked: D, source: FAMILY },
   // xAI, reached through OpenRouter or the OpenAI-compatible card (chat completions)
   { id: 'grok-4-3', match: /^grok-4\.3(?:-|$)/, ...cloud(1_000_000), reasoning: 'optional', checked: D, source: 'https://docs.x.ai/developers/models/grok-4.3' },

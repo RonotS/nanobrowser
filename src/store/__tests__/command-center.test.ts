@@ -226,7 +226,9 @@ describe("the company's one model", () => {
     });
     // Command Center names a model its keys do not offer: the first one there is, and nothing is remembered.
     expect(
-      defaultAfterSync({ defaultModel: gone }, cards, { defaultModel: { provider: 'grok', name: 'grok-4.7' } }),
+      defaultAfterSync({ defaultModel: gone }, cards, {
+        defaultModel: { provider: 'gemini', name: 'gemini-4-carbon' },
+      }),
     ).toEqual({ defaultModel: OPUS });
     expect(defaultAfterSync({ defaultModel: SONNET }, [], null)).toEqual({ defaultModel: null });
   });
@@ -329,7 +331,9 @@ describe('Command Center tool calls', () => {
 describe('the address each SDK calls', () => {
   it('is Command Center’s model route plus only the endpoint, with the token where the key goes', async () => {
     stubChrome({
-      'kai.commandCenter': connection({ models: [...connection().models, { provider: 'grok', name: 'grok-4.7' }] }),
+      'kai.commandCenter': connection({
+        models: [...connection().models, { provider: 'gemini', name: 'gemini-4-carbon' }],
+      }),
     });
     const sent: Array<{ url: string; key: string | null; auth: string | null; model?: string }> = [];
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -347,7 +351,7 @@ describe('the address each SDK calls', () => {
     const { commandCenterFetch } = await import('../command-center');
     const { commandCenterProviders } = await import('../command-center-providers');
     const cards = commandCenterProviders(
-      connection({ models: [...connection().models, { provider: 'grok', name: 'grok-4.7' }] }) as never,
+      connection({ models: [...connection().models, { provider: 'gemini', name: 'gemini-4-carbon' }] }) as never,
       [],
     );
     for (const card of cards) {
@@ -361,13 +365,23 @@ describe('the address each SDK calls', () => {
     expect(sent.map(s => s.url)).toEqual([
       `${BASE}/api/ai-browser/llm/anthropic/messages`,
       `${BASE}/api/ai-browser/llm/openai/responses`,
-      `${BASE}/api/ai-browser/llm/xai/chat/completions`,
+      `${BASE}/api/ai-browser/llm/gemini/models/gemini-4-carbon:generateContent`,
     ]);
     expect(sent[0].key).toBe('ks_oauth_at_old');
     expect(sent[1].auth).toBe('Bearer ks_oauth_at_old');
     expect(sent[2].auth).toBe('Bearer ks_oauth_at_old');
-    expect(sent.map(s => s.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', 'grok-4.7']);
+    // Gemini's model is in its address; its body names none.
+    expect(sent.map(s => s.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', undefined]);
     expect(JSON.stringify(sent)).not.toContain('command-center');
+  });
+
+  it('has no Grok card, and still has the address Grok makes images and videos at', async () => {
+    stubChrome();
+    const { commandCenterBaseUrl, commandCenterProviders } = await import('../command-center-providers');
+    const grok = { provider: 'grok', name: 'grok-4.7' };
+    const cards = commandCenterProviders(connection({ models: [...connection().models, grok] }) as never, []);
+    expect(cards.map(c => c.id)).toEqual(['cc-claude', 'cc-openai']);
+    expect(commandCenterBaseUrl(BASE, 'grok')).toBe(`${BASE}/api/ai-browser/llm/xai`);
   });
 });
 

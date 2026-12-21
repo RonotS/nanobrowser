@@ -13,11 +13,11 @@ It is an internal tool, not a public product. It is not in the Chrome Web Store;
 ## What it does
 
 - **Signs in with Command Center.** There are no API keys in the browser. Bash AI acts as you, with your current role in Command Center, and stops working if your account is turned off.
-- **Uses the company's models.** Claude, OpenAI and Grok answer through Command Center, which adds the company's keys and decides which models can be used.
+- **Uses the company's models.** Claude, OpenAI and Gemini answer through Command Center, which adds the company's keys and decides which models can be used.
 - **Knows the company.** Each person gets a brief written for them: the systems and links we use, their role and ClickUp list, the SOPs, the team's rules and memories, and the Command Center pages they can open.
 - **Uses Command Center's tools.** It can look up clients, ad accounts, calls, appointments, meetings, payments and tasks, as far as your role allows. It searches and reads the SOPs, searches by meaning across SOPs, meeting summaries and your past chats, and can remember a fact you ask it to keep.
 - **Works in the browser.** It reads pages and acts on them. You choose how much it may do on its own (see below).
-- **Talks.** A voice agent (Grok, with OpenAI as the fallback) at the top of the panel, with a live sound wave. You can also dictate instead of typing.
+- **Talks.** A voice agent (OpenAI's GPT-Live) at the top of the panel, with a live sound wave. You can also dictate instead of typing.
 - **Makes images and videos** with the company's OpenAI and Grok image and video models.
 - **Keeps your chats in Command Center.** Under Assistant → Bash AI chats, each person sees their own; managers can see everyone's.
 

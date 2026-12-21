@@ -121,6 +121,8 @@ const MATRIX: Array<[ProviderKind, string, string | null, ReasoningSupport | und
   ['gemini', 'gemini-2.0-flash', 'gemini-old', 'none', NOTHING],
   ['gemini', 'gemini-3.8-flash-preview-tts', 'gemini-media', 'none', NOTHING],
   ['gemini', 'gemini-3.1-flash-image', 'gemini-media', 'none', NOTHING],
+  ['gemini', 'gemini-4-carbon', 'gemini-4', 'always', ALWAYS],
+  ['gemini', 'gemini-4-hydrogen', 'gemini-4', 'always', ALWAYS],
   ['gemini', 'gemini-9-ultra', 'gemini-family', 'always', ALWAYS],
   // xAI
   ['openai-compatible', 'grok-4.3', 'grok-4-3', 'optional', ALL],
@@ -278,6 +280,7 @@ describe('documented model windows and vision (2026-10-10)', () => {
     ['anthropic', 'claude-opus-4-1', 200_000, true],
     ['anthropic', 'claude-opus-4-5', 200_000, true],
     ['gemini', 'gemini-3.8-flash', 1_048_576, true],
+    ['gemini', 'gemini-4-carbon', 1_048_576, true],
     ['gemini', 'gemini-3.1-pro-preview', 1_048_576, true],
     ['gemini', 'gemini-3.5-flash-lite', 1_048_576, true],
     ['openai-compatible', 'grok-4.7', 500_000, true],

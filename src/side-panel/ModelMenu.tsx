@@ -133,7 +133,7 @@ export function ModelMenu({
             }
           }}
           className="absolute bottom-11 left-2 z-10 flex w-64 max-w-[calc(100%-1rem)] flex-col rounded-xl border border-nb-border bg-nb-bg p-1 text-xs shadow-pop">
-          <div className="flex max-h-60 flex-col overflow-y-auto">
+          <div className="flex max-h-72 flex-col overflow-y-auto">
             {models.map(m => (
               <button
                 key={valueOf(m.ref)}

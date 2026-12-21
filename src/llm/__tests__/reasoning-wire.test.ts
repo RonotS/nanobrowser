@@ -83,6 +83,19 @@ describe('the wire', () => {
     expect(bodies[0].generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'low' } });
   });
 
+  it('Gemini 4 sends High for Extra high and Low for None: 4 Carbon refuses the levels past those', async () => {
+    const { fetch, bodies } = recorder();
+    for (const effort of ['none', 'medium', 'xhigh'] as const) {
+      const spec: ModelSpec = { kind: 'gemini', modelName: 'gemini-4-carbon', apiKey: 'g' };
+      await send(spec, wireEffort(resolveProfile(spec), effort), fetch);
+    }
+    expect(bodies.map(b => (b.generationConfig as Record<string, unknown>).thinkingConfig)).toEqual([
+      { thinkingLevel: 'low' },
+      { thinkingLevel: 'medium' },
+      { thinkingLevel: 'high' },
+    ]);
+  });
+
   it('adaptive Claude gets the effort, and every Anthropic request the top-level cache switch', async () => {
     const { fetch, bodies } = recorder();
     await send(
