@@ -18,7 +18,7 @@ import {
 import type { CommandCenterConnection, ViewAsMember } from '@src/store/command-center';
 import { SettingsCard, SettingsRow } from './SettingsCard';
 
-const PROVIDER_NAMES = { claude: 'Claude', openai: 'OpenAI', grok: 'Grok' } as const;
+const PROVIDER_NAMES = { claude: 'Claude', openai: 'OpenAI', gemini: 'Gemini' } as const;
 
 /** The sign-in button and its error, shared by this section and the welcome page. */
 export function CommandCenterSignIn({ onSignedIn }: { onSignedIn?: (c: CommandCenterConnection) => void }) {

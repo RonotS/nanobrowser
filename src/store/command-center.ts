@@ -3,7 +3,7 @@
 // with their current role. With the token it:
 //   - runs Command Center's tools (the company's data and SOPs) through its MCP endpoint, which limits them to the
 //     person's role;
-//   - sends every model call through Command Center, which adds the company's Claude, OpenAI and Grok keys. No API
+//   - sends every model call through Command Center, which adds the company's Claude, OpenAI and Gemini keys. No API
 //     key is ever stored in the browser.
 // The tokens are kept like API keys: never exported, never logged, sent only to Command Center.
 import { syncCommandCenterProviders } from './command-center-providers';
@@ -31,7 +31,7 @@ export interface CommandCenterUser {
 
 /** A model Command Center lets Bash AI use, on one of its three providers. */
 export interface CommandCenterModel {
-  /** `claude`, `openai` or `grok`: the provider card it belongs to. */
+  /** `claude`, `openai` or `gemini`: the provider card it belongs to. */
   provider: CommandCenterProvider;
   /** The model's API name, such as claude-sonnet-5-5. */
   name: string;

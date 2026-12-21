@@ -13,7 +13,7 @@ Bash AI is Kinetic Scaling's internal AI assistant for Chrome. This page says wh
 
 Bash AI signs in with your Command Center account and sends everything through Command Center:
 
-- **Model requests.** Your messages, attachments, and the content of the tabs it works in (including screenshots, for models that can see images) go to Command Center, which forwards them to the model's provider (Anthropic, OpenAI or xAI) with the company's key and streams the answer back. Page content is sent only while a task is running.
+- **Model requests.** Your messages, attachments, and the content of the tabs it works in (including screenshots, for models that can see images) go to Command Center, which forwards them to the model's provider (Anthropic, OpenAI or Google) with the company's key and streams the answer back. Page content is sent only while a task is running.
 - **Command Center tools.** When Bash AI looks something up or changes something in Command Center (a client, a task, an SOP), the request goes to Command Center as you, limited to your role.
 - **Chat history.** After each task, the conversation is saved in Command Center (Assistant → Bash AI chats), where you see your own and managers see everyone's. What is saved is what the panel showed: your messages, the answers, one short label per step, and file names. It never includes the text of pages, screenshots, or what was typed into a page. Command Center also adds saved chats to Bash AI's search, so you can find your earlier conversations.
 - **Memories.** A fact you ask Bash AI to remember is saved in Command Center, the same place as the in-app assistant's memories, and can be removed on the Memories page.
@@ -47,7 +47,7 @@ When you press **Take notes only** in a Google Meet call (the Meeting view), Bas
 
 ## The voice agent
 
-For a live voice conversation, Command Center gives the panel a secret that works for one minute. The panel then connects straight to the provider (xAI's Grok, or OpenAI), and your voice and its answers stream between your browser and the provider. Command Center does not receive the audio.
+For a live voice conversation, Command Center gives the panel a secret that works for one minute. The panel then connects straight to the provider (OpenAI), and your voice and its answers stream between your browser and the provider. Command Center does not receive the audio.
 
 ## No analytics
 
@@ -55,7 +55,7 @@ This build sends no usage data. Nanobrowser's anonymous daily count and usage co
 
 ## The providers
 
-How Anthropic, OpenAI and xAI handle what they receive is governed by the company's agreements with them and their own policies.
+How Anthropic, OpenAI, Google and xAI handle what they receive is governed by the company's agreements with them and their own policies.
 
 ## Your control
 

@@ -1,4 +1,4 @@
-// The provider cards Command Center gives Bash AI: Claude, OpenAI and Grok, each pointed at Command Center's model
+// The provider cards Command Center gives Bash AI: Claude, OpenAI and Gemini, each pointed at Command Center's model
 // route, which adds the company's key on the server. They are written into the ordinary provider list, so the model
 // picker, the model profiles and the run work on them as on any provider. They hold no key: each request carries the
 // person's Command Center token (commandCenterFetch).
@@ -13,18 +13,21 @@ import type { ModelRef } from './types';
 export const CC_PROVIDER_IDS = {
   claude: 'cc-claude',
   openai: 'cc-openai',
-  grok: 'cc-grok',
+  gemini: 'cc-gemini',
 } as const;
 
 export type CommandCenterProvider = keyof typeof CC_PROVIDER_IDS;
 
-const CARDS: Record<CommandCenterProvider, { kind: ProviderKind; name: string; service: string }> = {
+/** Command Center's name for each provider's route. Grok makes images and videos only, so it has a route and no card. */
+const SERVICES = { claude: 'anthropic', openai: 'openai', gemini: 'gemini', grok: 'xai' } as const;
+
+const CARDS: Record<CommandCenterProvider, { kind: ProviderKind; name: string }> = {
   // Claude through Anthropic's Messages API.
-  claude: { kind: 'anthropic', name: 'Claude', service: 'anthropic' },
+  claude: { kind: 'anthropic', name: 'Claude' },
   // OpenAI through its Responses API.
-  openai: { kind: 'openai', name: 'OpenAI', service: 'openai' },
-  // Grok through xAI's OpenAI-compatible chat completions.
-  grok: { kind: 'openai-compatible', name: 'Grok', service: 'xai' },
+  openai: { kind: 'openai', name: 'OpenAI' },
+  // Gemini through Google's own API: it wants its thought signatures back with each tool call, which this kind keeps.
+  gemini: { kind: 'gemini', name: 'Gemini' },
 };
 
 export function isCommandCenterProvider(providerId: string): boolean {
@@ -33,10 +36,10 @@ export function isCommandCenterProvider(providerId: string): boolean {
 
 /**
  * Command Center's model route for a provider, as the SDK's base URL. No `/v1`: the SDK adds the endpoint (`/messages`,
- * `/responses`, `/chat/completions`) and Command Center adds the provider's own `/v1`.
+ * `/responses`, `/models/<name>:streamGenerateContent`) and Command Center adds the provider's own version.
  */
-export function commandCenterBaseUrl(url: string, provider: CommandCenterProvider): string {
-  return `${url}/api/ai-browser/llm/${CARDS[provider].service}`;
+export function commandCenterBaseUrl(url: string, provider: keyof typeof SERVICES): string {
+  return `${url}/api/ai-browser/llm/${SERVICES[provider]}`;
 }
 
 /**
