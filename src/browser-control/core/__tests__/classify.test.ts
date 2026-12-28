@@ -83,6 +83,78 @@ describe('sensitivity classifier', () => {
     expect(enter({ form: form({ defaultButton: { name: 'Pay rate & pay', disabled: false } }) })).toBe('pay');
   });
 
+  it('does not take ad copy or other long text that mentions paying for a payment', () => {
+    const adLong = "There's no reason to pay the entire cost of your shower project upfront";
+    const adShort = 'Why pay for your shower upgrade upfront?';
+    // Command Center's Winning Ads rows (2026-12-22): the row's name is the ad's text, whatever its role.
+    for (const role of ['button', 'link', 'row', 'cell', 'generic', 'listitem']) {
+      for (const name of [adLong, adShort, `${adLong}.`]) {
+        expect(classify({ mode: 'activate', name, role, facts: plain }).category, `${role}: ${name}`).toBeNull();
+      }
+    }
+    // With an amount beside the row, and with the row's numbers in its name.
+    expect(activate(adShort, { money: '$1,240.50' })).toBeNull();
+    expect(activate(`${adLong} Spend $1,240.50 Leads 37`)).toBeNull();
+    expect(activate('Homeowners are shocked that they no longer have to buy a whole new shower.')).toBeNull();
+    expect(activate('Tired of high payment plans? See what financing looks like in your area.')).toBeNull();
+    // A row or a card that is not a control needs no full stop.
+    const row = (name: string) => classify({ mode: 'activate', name, role: 'row', facts: plain }).category;
+    expect(row('Financing angle: no need to pay upfront')).toBeNull();
+    expect(row('Pay now')).toBe('pay');
+    expect(row('Pay the full balance on your account')).toBe('pay');
+    expect(row('Checkout')).toBe('pay');
+    // The other rules still read the text: a long name that deletes is a delete.
+    expect(activate('Why pay for storage you never use? Delete the old files.')).toBe('delete');
+  });
+
+  it('still takes payment buttons, links and checkout controls for payments', () => {
+    for (const name of [
+      'Pay',
+      'Pay now',
+      'Pay $49',
+      'Pay $49.00 and start my plan today',
+      'Buy',
+      'Buy now',
+      'Purchase',
+      'Proceed to checkout',
+      'Continue to payment',
+      'Complete purchase',
+      'Complete order',
+      'Place order',
+      'Subscribe',
+      'Donate',
+      'Make a payment',
+      'Ready to pay?',
+      'How to pay',
+      'Apple Pay',
+      'Pay with PayPal',
+      'View cart and pay',
+    ]) {
+      for (const role of ['button', 'link', 'generic']) {
+        expect(classify({ mode: 'activate', name, role, facts: plain }).category, `${role}: ${name}`).toBe('pay');
+      }
+    }
+    // Long labels that are still commands: they start like one, name a payment command, or say what is charged.
+    expect(activate('Pay the entire cost of your shower project upfront and save ten percent today.')).toBe('pay');
+    expect(activate('Click here to pay your outstanding invoice balance for December in full today')).toBe('pay');
+    expect(activate('Continue to secure payment with your saved Visa card ending in 4242.')).toBe('pay');
+    expect(activate('I agree to the terms and conditions of the sale and want to pay.')).toBe('pay');
+    expect(activate('Your order is ready and waiting for you, so buy now.')).toBe('pay');
+    expect(activate('Finish your booking for two nights and go to checkout.')).toBe('pay');
+    expect(activate('Join the members who pay $9 a month for everything.')).toBe('pay');
+    // A short sentence on a control, and a longer one with no sentence end, are in doubt: a payment.
+    expect(activate('Want to pay?')).toBe('pay');
+    expect(activate('Your card on file will pay this')).toBe('pay');
+    // A form's submit button pays, however long its name; so does Enter through a default button.
+    const adShort = 'Why pay for your shower upgrade upfront?';
+    expect(activate(adShort, { submitter: true, form: form() })).toBe('pay');
+    expect(enter({ form: form({ defaultButton: { name: adShort, disabled: false } }) })).toBe('pay');
+    expect(enter({ form: form({ defaultButton: { name: 'Complete purchase', disabled: false } }) })).toBe('pay');
+    // A generic label next to an amount.
+    expect(activate('Confirm', { money: '$49.00' })).toBe('pay');
+    expect(activate('Continue', { money: '$49.00' })).toBe('pay');
+  });
+
   it('treats a generic confirm label next to a money amount as pay', () => {
     expect(activate('Confirm', { money: '$49.00' })).toBe('pay');
     expect(activate('Confirm')).toBe('submit');

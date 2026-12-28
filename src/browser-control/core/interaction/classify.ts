@@ -47,6 +47,80 @@ export const PAY_WORDS = vocabulary(
  */
 export const WAGE_PHRASES =
   /\bpay\s*(?:(?:&|and)\s*roles?|rates?|structures?|periods?|stubs?|scales?|grades?)\b|^\s*(?:edit|view|see|show|manage)\s+(?:(?:\w+['’]s|team|staff|their|member)\s+)?pay\s*$/gi;
+/**
+ * Payment phrases that are a command wherever they stand ("Pay now", "Checkout", "Place order"). The other payment
+ * words (pay, payment, buy, purchase, check out, subscribe, donate) are also ordinary words of a sentence.
+ */
+const PAY_COMMANDS = vocabulary(
+  [
+    'pay now',
+    'buy now',
+    'checkout',
+    'place order',
+    'place the order',
+    'order now',
+    'complete order',
+    'complete purchase',
+    'complete booking',
+    'book now',
+    'confirm and pay',
+    'transfer money',
+    'top up',
+  ],
+  ['付款', '支付', '购买', '下单', '结账', '结算', '充值', '订阅', '转账', '捐款'],
+);
+/** A name that starts the way a control's label does: a payment word, a confirmation, or an instruction. */
+const COMMAND_LEAD =
+  /^(?:pay|payment|buy|purchase|check\s*out|subscribe|donate|confirm|ok|okay|continue|next|proceed|agree|submit|yes|click|tap|press|go|review|finish|complete|make|add|enter|use|select|choose|send|view|see|manage|edit|update|set|secure|securely|please|quick|express|i\s+(?:agree|accept|want|wish|authori[sz]e|consent))\b/i;
+/** A payment word with an amount right after it ("pay $49", "buy for only €9.99"): what a control says it charges. */
+const PAY_AMOUNT =
+  /\b(?:pay|payment|buy|purchase|subscribe|donate)\b(?:\s+(?:only|just|for|of))*\s*(?:[$€£¥₱]|(?:USD|EUR|GBP|PHP|CAD|AUD)\s?)\s?\d/i;
+/** The end of a sentence: at the end of the name, or inside it before more words. */
+const SENTENCE_END = /[.?!…]["'”’)]*\s*$|[.?!…]\s+\S/;
+/** Roles of controls, whose names are labels. Any other role (a row, a cell, a card, plain text) holds content. */
+const CONTROL_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'tab',
+  'option',
+  'checkbox',
+  'radio',
+  'switch',
+  'textbox',
+  'searchbox',
+  'combobox',
+]);
+/** Words from which a name can be a sentence, and from which it is one whatever its role or punctuation. */
+const PROSE_WORDS = 6;
+const LONG_PROSE_WORDS = 12;
+
+/**
+ * Whether a name with a payment word in it is text that mentions paying, not a control that pays. Found on Command
+ * Center's Winning Ads page (2026-12-22): a row's name is the ad's own text, and "Why pay for your shower upgrade
+ * upfront?" was a payment, the user's step in every mode, so the agent could not open the ad.
+ *
+ * It is content only when everything says so; any doubt leaves it a payment:
+ * - it is not a form's submit button;
+ * - it holds none of the phrases that are a command anywhere, and no amount after a payment word;
+ * - it does not start like a label (a payment word, a confirmation, an instruction such as "Click here to pay…");
+ * - it is long enough to be a sentence: 12 words or more, or 6 or more that end a sentence (. ? !) or are the name
+ *   of something that is not a control.
+ * `cleaned` is the name without the wage phrases.
+ */
+export function mentionsPaying(cleaned: string, role: string, facts: FormFacts): boolean {
+  if (facts.submitter) return false;
+  if (PAY_COMMANDS.test(cleaned) || PAY_AMOUNT.test(cleaned)) return false;
+  const text = cleaned.trim().replace(/^[^\p{L}\p{N}]+/u, '');
+  if (COMMAND_LEAD.test(text)) return false;
+  const words = text.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length;
+  if (words >= LONG_PROSE_WORDS) return true;
+  if (words < PROSE_WORDS) return false;
+  return SENTENCE_END.test(text) || !CONTROL_ROLES.has(role.toLowerCase());
+}
+
 export const DELETE_WORDS = vocabulary(
   [
     'delete',
@@ -126,8 +200,18 @@ export interface Classification {
   reason: string;
 }
 
-function byName(name: string, money: string, url?: string): Classification | null {
-  if (PAY_WORDS.test(name.replace(WAGE_PHRASES, ' '))) {
+/**
+ * `content` is given only for the element being activated: its role and facts, by which a long sentence that mentions
+ * paying is told from a control. A form's default button (Enter) is always read as a label.
+ */
+function byName(
+  name: string,
+  money: string,
+  url?: string,
+  content?: { role: string; facts: FormFacts },
+): Classification | null {
+  const cleaned = name.replace(WAGE_PHRASES, ' ');
+  if (PAY_WORDS.test(cleaned) && !(content && mentionsPaying(cleaned, content.role, content.facts))) {
     return { category: 'pay', reason: `the name ${quote(name)} is payment vocabulary` };
   }
   // Grant before submit, so a consent form's submit button is a grant.
@@ -182,7 +266,7 @@ export function classify(input: ClassifyInput): Classification {
       reason: `Enter submits the form (${facts.form.method.toUpperCase()} ${quote(facts.form.action)})`,
     };
   }
-  const named = byName(name, facts.money, input.url);
+  const named = byName(name, facts.money, input.url, { role: input.role, facts });
   if (named) return named;
   if (DELETE_CLASSES.test(facts.classes))
     return { category: 'delete', reason: `its class or test ID (${quote(facts.classes, 80)}) is destructive` };
